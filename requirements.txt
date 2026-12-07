@@ -1,0 +1,7 @@
+streamlit
+nflreadpy
+lightgbm
+pandas
+numpy
+scipy
+polars

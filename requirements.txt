@@ -1,6 +1,7 @@
 streamlit
 nflreadpy
 lightgbm
+scikit-learn
 pandas
 numpy
 scipy

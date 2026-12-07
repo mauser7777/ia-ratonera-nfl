@@ -14,7 +14,6 @@ from scipy.stats import norm, poisson
 
 st.set_page_config(page_title="IA Ratonera NFL", layout="wide")
 
-# Coordenadas de los 32 estadios NFL (lat, lon)
 ESTADIOS_NFL = {
     "ARI": (33.5276, -112.2626), "ATL": (33.7554, -84.4008), "BAL": (39.2780, -76.6227),
     "BUF": (42.7738, -78.7870),  "CAR": (35.2258, -80.8528), "CHI": (41.8623, -87.6167),
@@ -92,7 +91,7 @@ def estimar_momio_casa(prob_pct, margen=1.06):
     return max(1.05, round(1.0 / prob_vig, 2))
 
 
-# --- 1. FILTRO DE LESIONADOS EN VIVO (ESPN API PÚBLICA, GRATIS) ---
+# --- 1. LESIONADOS EN VIVO (ESPN) ---
 @st.cache_data(ttl=1800, show_spinner="Consultando reporte de lesionados NFL en vivo...")
 def obtener_lesionados_nfl():
     por_nombre = {}
@@ -124,7 +123,6 @@ def obtener_lesionados_nfl():
                 details = item.get("details", {}) or {}
                 fantasy_st = str((details.get("fantasyStatus") or {}).get("description", "")).strip()
                 lesion_tipo = str(details.get("type", "") or "").strip()
-                comentario = str(item.get("shortComment", "") or "").strip()
 
                 status_eval = (status_raw or fantasy_st).lower()
                 if any(v in status_eval for v in ESTATUS_VETO):
@@ -142,7 +140,6 @@ def obtener_lesionados_nfl():
                     "status": status_raw or fantasy_st or "Lesionado",
                     "categoria": categoria,
                     "lesion": lesion_tipo,
-                    "nota": comentario,
                 }
                 por_nombre[norm_name(nombre)] = info
                 if ath_team:
@@ -162,15 +159,11 @@ def buscar_estado_lesion(jugador, equipo, por_nombre, por_equipo_corta):
     return por_equipo_corta.get((norm_team(equipo), clave_nombre_corta(jugador)))
 
 
-# --- 2. FILTRO DE CLIMA EN VIVO AL KICKOFF (OPEN-METEO, GRATIS) ---
+# --- 2. CLIMA EN VIVO AL KICKOFF (OPEN-METEO) ---
 @st.cache_data(ttl=3600, show_spinner="Consultando clima real en estadios NFL...")
 def obtener_clima_partidos(partidos_clave):
-    """
-    partidos_clave: tupla de (home_team, gameday, gametime, es_domo, es_neutral)
-    Devuelve dict: home_team -> dict con viento, rafagas, temp, lluvia, estado, texto
-    """
     clima_por_local = {}
-    hoy = datetime.utcnow().date()
+    hoy = (datetime.utcnow() - timedelta(hours=6)).date()
 
     for home_team, gameday, gametime, es_domo, es_neutral in partidos_clave:
         ht = norm_team(home_team)
@@ -178,10 +171,7 @@ def obtener_clima_partidos(partidos_clave):
             clima_por_local[ht] = {
                 "estado": "DOMO",
                 "texto": "Domo (Controlado)",
-                "viento": 0.0,
-                "rafagas": 0.0,
-                "lluvia": 0.0,
-                "temp": 21.0,
+                "viento": 0.0, "rafagas": 0.0, "lluvia": 0.0, "temp": 21.0,
             }
             continue
 
@@ -189,10 +179,7 @@ def obtener_clima_partidos(partidos_clave):
             clima_por_local[ht] = {
                 "estado": "SIN_DATOS",
                 "texto": "Sede neutral / Sin pronóstico",
-                "viento": 0.0,
-                "rafagas": 0.0,
-                "lluvia": 0.0,
-                "temp": None,
+                "viento": 0.0, "rafagas": 0.0, "lluvia": 0.0, "temp": None,
             }
             continue
 
@@ -203,10 +190,7 @@ def obtener_clima_partidos(partidos_clave):
                 clima_por_local[ht] = {
                     "estado": "SIN_DATOS",
                     "texto": f"Fuera de rango ({gameday})",
-                    "viento": 0.0,
-                    "rafagas": 0.0,
-                    "lluvia": 0.0,
-                    "temp": None,
+                    "viento": 0.0, "rafagas": 0.0, "lluvia": 0.0, "temp": None,
                 }
                 continue
 
@@ -231,7 +215,6 @@ def obtener_clima_partidos(partidos_clave):
             if gametime and ":" in str(gametime):
                 hora_kick = int(str(gametime).split(":")[0])
 
-            # Promediar/tomar peor escenario durante las 3 horas del partido
             horas_obj = [f"{fecha_juego}T{min(23, hora_kick + h):02d}:00" for h in range(3)]
             idxs = [tiempos.index(h) for h in horas_obj if h in tiempos]
             if not idxs and tiempos:
@@ -270,20 +253,14 @@ def obtener_clima_partidos(partidos_clave):
             clima_por_local[ht] = {
                 "estado": estado,
                 "texto": " · ".join(partes_txt),
-                "viento": viento_max,
-                "rafagas": rafaga_max,
-                "lluvia": lluvia_max,
-                "temp": temp_avg,
+                "viento": viento_max, "rafagas": rafaga_max,
+                "lluvia": lluvia_max, "temp": temp_avg,
             }
-
         except Exception:
             clima_por_local[ht] = {
                 "estado": "SIN_DATOS",
                 "texto": "Clima no disponible",
-                "viento": 0.0,
-                "rafagas": 0.0,
-                "lluvia": 0.0,
-                "temp": None,
+                "viento": 0.0, "rafagas": 0.0, "lluvia": 0.0, "temp": None,
             }
 
     return clima_por_local
@@ -313,7 +290,7 @@ def generar_predicciones_nfl():
     pendientes = sched_actual[sched_actual["result"].isna()]
     semana_obj = int(pendientes["week"].min()) if len(pendientes) > 0 else int(sched_actual["week"].max())
 
-    cols_sched = ["season", "week", "home_team", "away_team", "spread_line", "total_line", "roof"]
+    cols_sched = ["season", "week", "home_team", "away_team", "spread_line", "total_line", "roof", "result"]
     for c_opt in ["gameday", "gametime", "location"]:
         if c_opt in sched.columns:
             cols_sched.append(c_opt)
@@ -326,34 +303,45 @@ def generar_predicciones_nfl():
     if "location" not in s.columns:
         s["location"] = "Home"
 
+    hoy_str = (datetime.utcnow() - timedelta(hours=6)).strftime("%Y-%m-%d")
+    s["gameday_str"] = s["gameday"].fillna("").astype(str).str.slice(0, 10)
+    s["ya_jugado"] = s["result"].notna() | ((s["gameday_str"] != "") & (s["gameday_str"] < hoy_str))
     s["es_domo"] = s["roof"].isin(["dome", "closed"]).astype(int)
     s["es_neutral"] = (s["location"].astype(str).str.lower() == "neutral").astype(int)
     s["spread_line"] = s["spread_line"].fillna(0)
     s["total_line"] = s["total_line"].fillna(44.5)
+
+    def etiqueta_juego(row):
+        pref = "HOY · " if row["gameday_str"] == hoy_str else (f"{row['gameday_str']} · " if row["gameday_str"] else "")
+        suf = " [Finalizado]" if row["ya_jugado"] else ""
+        return f"{pref}{row['away_team']} @ {row['home_team']}{suf}"
+
+    s["partido_filtro"] = s.apply(etiqueta_juego, axis=1)
 
     home = pd.DataFrame({
         "season": s["season"], "week": s["week"], "team": s["home_team"],
         "opponent": s["away_team"], "home_team": s["home_team"], "is_home": 1,
         "team_spread": s["spread_line"], "total_line": s["total_line"],
         "es_domo": s["es_domo"], "es_neutral": s["es_neutral"],
-        "gameday": s["gameday"], "gametime": s["gametime"],
+        "gameday": s["gameday_str"], "gametime": s["gametime"],
+        "ya_jugado": s["ya_jugado"], "partido_filtro": s["partido_filtro"],
     })
     away = pd.DataFrame({
         "season": s["season"], "week": s["week"], "team": s["away_team"],
         "opponent": s["home_team"], "home_team": s["home_team"], "is_home": 0,
         "team_spread": -s["spread_line"], "total_line": s["total_line"],
         "es_domo": s["es_domo"], "es_neutral": s["es_neutral"],
-        "gameday": s["gameday"], "gametime": s["gametime"],
+        "gameday": s["gameday_str"], "gametime": s["gametime"],
+        "ya_jugado": s["ya_jugado"], "partido_filtro": s["partido_filtro"],
     })
     team_games = pd.concat([home, away], ignore_index=True)
     team_games["abs_spread"] = team_games["team_spread"].abs()
 
-    # Lista única de partidos de la semana objetivo para consultar clima
     s_obj = s[(s["season"] == temporada_actual) & (s["week"] == semana_obj)]
     partidos_clave = tuple(
         (
             str(r["home_team"]),
-            "" if pd.isna(r["gameday"]) else str(r["gameday"]),
+            str(r["gameday_str"]),
             "13:00" if pd.isna(r["gametime"]) else str(r["gametime"]),
             int(r["es_domo"]),
             int(r["es_neutral"]),
@@ -484,6 +472,11 @@ def generar_predicciones_nfl():
                 "Equipo": r["team"],
                 "Local_Estadio": r["home_team"],
                 "Partido": f"{r['team']} vs {r['opponent']}",
+                "Partido_Filtro": r["partido_filtro"],
+                "Gameday": r["gameday"],
+                "Ya_Jugado": bool(r["ya_jugado"]),
+                "Total_Vegas": r["total_line"],
+                "Spread_Abs": r["abs_spread"],
                 "Domo": "Sí" if r["es_domo"] == 1 else "No",
                 "Linea_Num": linea,
                 "Linea_Ratonera": f"{linea}+",
@@ -500,13 +493,13 @@ def generar_predicciones_nfl():
             })
 
         out = pd.DataFrame(resultados)
-        out = out[(out["Prob_IA_%"] >= 75.0) & (out["_hit_rate"] >= 0.65)]
+        out = out[(out["Prob_IA_%"] >= 68.0) & (out["_hit_rate"] >= 0.50)]
         return out
 
     top_qb   = correr_mercado("QB Yardas Aéreas", ["QB"], "passing_yards", "attempts", min_vol=22, paso_linea=25, es_aereo=True)
-    top_rec  = correr_mercado("WR/TE Recepciones", ["WR", "TE"], "receptions", "targets", min_vol=5.5, paso_linea=1, es_conteo=True, es_aereo=True)
-    top_ryds = correr_mercado("WR/TE Yardas Rec", ["WR", "TE"], "receiving_yards", "targets", min_vol=6.0, paso_linea=10, es_aereo=True)
-    top_rb   = correr_mercado("RB Yardas Tierra", ["RB"], "rushing_yards", "carries", min_vol=12, paso_linea=10, es_aereo=False)
+    top_rec  = correr_mercado("WR/TE Recepciones", ["WR", "TE"], "receptions", "targets", min_vol=4.5, paso_linea=1, es_conteo=True, es_aereo=True)
+    top_ryds = correr_mercado("WR/TE Yardas Rec", ["WR", "TE"], "receiving_yards", "targets", min_vol=5.0, paso_linea=10, es_aereo=True)
+    top_rb   = correr_mercado("RB Yardas Tierra", ["RB"], "rushing_yards", "carries", min_vol=10, paso_linea=10, es_aereo=False)
 
     tabla = pd.concat([top_qb, top_rec, top_ryds, top_rb], ignore_index=True)
     return temporada_actual, semana_obj, tabla, partidos_clave
@@ -517,12 +510,7 @@ def aplicar_filtros_en_vivo(df, por_nombre, por_equipo_corta, clima_por_local, v
         return df, pd.DataFrame()
 
     df = df.copy()
-    estados_salud = []
-    climas_txt = []
-    alertas_finales = []
-    scores_finales = []
-    vetados = []
-    motivos_veto = []
+    estados_salud, climas_txt, alertas_finales, scores_finales, vetados, motivos_veto = [], [], [], [], [], []
 
     for _, r in df.iterrows():
         score = float(r["Score_Base"])
@@ -530,7 +518,6 @@ def aplicar_filtros_en_vivo(df, por_nombre, por_equipo_corta, clima_por_local, v
         es_vetado = False
         motivo = []
 
-        # 1) Chequeo de lesiones
         les = buscar_estado_lesion(r["Jugador"], r["Equipo"], por_nombre, por_equipo_corta)
         if les:
             detalle = f" ({les['lesion']})" if les["lesion"] else ""
@@ -549,7 +536,6 @@ def aplicar_filtros_en_vivo(df, por_nombre, por_equipo_corta, clima_por_local, v
         else:
             salud_txt = "Sano"
 
-        # 2) Chequeo de clima
         c = clima_por_local.get(norm_team(r["Local_Estadio"]), {"estado": "SIN_DATOS", "texto": "Sin datos"})
         climas_txt.append(c["texto"])
 
@@ -568,7 +554,6 @@ def aplicar_filtros_en_vivo(df, por_nombre, por_equipo_corta, clima_por_local, v
             elif c["estado"] == "FRIO":
                 score -= 1.5
         else:
-            # A los corredores (RB) el viento fuerte suele ayudarles en volumen
             if c["estado"] == "MALO" and c.get("viento", 0) >= 24.0 and c.get("lluvia", 0) < 4.0:
                 score += 1.5
 
@@ -594,16 +579,15 @@ def armar_parlay_automatico(df, num_patas, modo, evitar_mismo_partido):
         return pd.DataFrame()
 
     if modo == "Ultra Ratonero (máxima seguridad)":
-        pool = df[(df["Alerta"] == "OK") & (df["Prob_IA_%"] >= 82.0) & (df["_hit_rate"] >= 0.80)].copy()
-        if len(pool) < num_patas:
-            pool = df[(df["Alerta"] == "OK") & (df["Prob_IA_%"] >= 78.0)].copy()
+        pool = df[(df["Alerta"] == "OK") & (df["Prob_IA_%"] >= 80.0) & (df["_hit_rate"] >= 0.75)].copy()
     else:
-        pool = df[(df["Alerta"] == "OK") & (df["Prob_IA_%"] >= 76.0)].copy()
+        pool = df[(df["Alerta"] == "OK") & (df["Prob_IA_%"] >= 75.0)].copy()
 
+    # Si es un solo partido y no alcanzan los ultra estrictos, rellena con los siguientes más sólidos
     if len(pool) < num_patas:
-        pool = df.copy()
-
-    pool = pool.sort_values(["Score_IA", "Prob_IA_%"], ascending=[False, False])
+        pool = df.sort_values(["Score_IA", "Prob_IA_%"], ascending=[False, False]).copy()
+    else:
+        pool = pool.sort_values(["Score_IA", "Prob_IA_%"], ascending=[False, False])
 
     elegidas = []
     jugadores_usados = set()
@@ -626,7 +610,29 @@ def armar_parlay_automatico(df, num_patas, modo, evitar_mismo_partido):
 # --- INTERFAZ WEB ---
 st.title("IA Ratonera NFL · Blindada (Lesionados + Clima)")
 
+temporada, semana, df_raw, partidos_clave = generar_predicciones_nfl()
+por_nombre, por_equipo_corta, total_les, err_les = obtener_lesionados_nfl()
+clima_por_local = obtener_clima_partidos(partidos_clave)
+
 with st.sidebar:
+    st.header("Seleccionar Partido")
+    ocultar_finalizados = st.checkbox("Ocultar juegos ya finalizados", value=True)
+
+    df_base_menu = df_raw[~df_raw["Ya_Jugado"]] if ocultar_finalizados else df_raw
+    if df_base_menu.empty:
+        df_base_menu = df_raw
+
+    lista_partidos = sorted(df_base_menu["Partido_Filtro"].unique().tolist())
+    # Poner primero los partidos de HOY
+    lista_partidos.sort(key=lambda x: (0 if x.startswith("HOY") else 1, x))
+    opciones_partido = ["Todos los partidos disponibles"] + lista_partidos
+
+    # Si solo queda 1 partido pendiente (ej. Monday Night Football), preseleccionarlo
+    idx_default = 1 if len(lista_partidos) == 1 else 0
+    partido_sel = st.selectbox("Enfoque de análisis", opciones_partido, index=idx_default)
+    es_un_solo_partido = (partido_sel != "Todos los partidos disponibles")
+
+    st.divider()
     st.header("Configurar Parlay IA")
     num_patas = st.slider("Número de patas", 2, 6, 3)
     modo_riesgo = st.radio(
@@ -634,23 +640,14 @@ with st.sidebar:
         ["Ultra Ratonero (máxima seguridad)", "Ratonero Balanceado"],
         index=0,
     )
-    evitar_mismo_juego = st.checkbox(
-        "Evitar repetir partido (ideal en Draftea)",
-        value=True,
+    evitar_mismo_juego = False if es_un_solo_partido else st.checkbox(
+        "Evitar repetir partido (ideal en Draftea)", value=True
     )
 
     st.divider()
     st.header("Filtros de Blindaje")
-    vetar_cuestionables = st.checkbox(
-        "Excluir jugadores Questionable (Duda)",
-        value=True,
-        help="Los OUT / IR / Doubtful siempre se excluyen automáticamente."
-    )
-    vetar_mal_clima = st.checkbox(
-        "Vetar pases/recepciones con viento o lluvia fuerte",
-        value=True,
-        help="Descarta QB/WR/TE si hay viento >= 24 km/h, ráfagas >= 38 km/h o lluvia fuerte."
-    )
+    vetar_cuestionables = st.checkbox("Excluir jugadores Questionable (Duda)", value=True)
+    vetar_mal_clima = st.checkbox("Vetar pases/recepciones con viento o lluvia fuerte", value=True)
 
     st.divider()
     st.header("Calculadora Draftea")
@@ -666,38 +663,46 @@ with st.sidebar:
         st.cache_data.clear()
         st.rerun()
 
-# Ejecutar pipeline
-temporada, semana, df_raw, partidos_clave = generar_predicciones_nfl()
-por_nombre, por_equipo_corta, total_les, err_les = obtener_lesionados_nfl()
-clima_por_local = obtener_clima_partidos(partidos_clave)
+# Filtrar por juegos pendientes y partido elegido antes de aplicar blindaje
+df_trabajo = df_raw[~df_raw["Ya_Jugado"]].copy() if ocultar_finalizados else df_raw.copy()
+if df_trabajo.empty:
+    df_trabajo = df_raw.copy()
+
+if es_un_solo_partido:
+    df_trabajo = df_trabajo[df_trabajo["Partido_Filtro"] == partido_sel].copy()
 
 df_picks, df_vetados = aplicar_filtros_en_vivo(
-    df_raw, por_nombre, por_equipo_corta, clima_por_local,
+    df_trabajo, por_nombre, por_equipo_corta, clima_por_local,
     vetar_cuestionables, vetar_mal_clima
 )
 
-# Barra de estado de filtros
 st.caption(
-    f"Temporada {temporada} · Semana {semana} · "
-    f"Lesionados monitoreados en vivo: {total_les} · "
-    f"Descartados por salud/clima: {len(df_vetados)}"
+    f"Temporada {temporada} · Semana {semana} · Enfoque: **{partido_sel}** · "
+    f"Lesionados monitoreados: {total_les} · Descartados aquí: {len(df_vetados)}"
 )
 if err_les:
     st.warning(err_les)
 
+if es_un_solo_partido and not df_trabajo.empty:
+    ref = df_trabajo.iloc[0]
+    clima_j = clima_por_local.get(norm_team(ref["Local_Estadio"]), {"texto": "Sin datos"})
+    st.info(
+        f"**Contexto del partido ({partido_sel})** · "
+        f"Clima al kickoff: **{clima_j['texto']}** · "
+        f"Total Vegas: **{ref['Total_Vegas']} pts** · "
+        f"Diferencia esperada (Spread): **{ref['Spread_Abs']} pts**  \n"
+        f"*Nota Draftea:* Al armar Same-Game Parlay (jugadas del mismo partido), Draftea puede ajustar ligeramente el multiplicador final por correlación."
+    )
+
 if df_picks.empty:
-    st.warning("No quedaron candidatos tras aplicar los filtros. Prueba desactivar 'Excluir Questionable' o 'Vetar mal clima'.")
+    st.warning("No quedaron candidatos tras los filtros de salud/clima. Prueba desactivar 'Excluir Questionable' o 'Vetar mal clima' en la barra lateral.")
     st.stop()
 
-# --- SECCIÓN 1: PARLAY AUTOMÁTICO GENERADO POR LA IA ---
-st.subheader(f"Parlay Recomendado por la IA ({num_patas} patas)")
+# --- PARLAY AUTOMÁTICO ---
+titulo_parlay = f"Same-Game Parlay IA · {partido_sel}" if es_un_solo_partido else f"Parlay Recomendado por la IA ({num_patas} patas)"
+st.subheader(titulo_parlay)
+
 parlay_ia = armar_parlay_automatico(df_picks, num_patas, modo_riesgo, evitar_mismo_juego)
-
-if parlay_ia.empty:
-    st.warning("No se pudo armar el parlay con los filtros actuales.")
-    st.stop()
-
-st.markdown("Copia estas patas en **Draftea** (puedes ajustar el multiplicador exacto que te muestre la app para validar tu cobro y ventaja):")
 
 prob_conjunta = 1.0
 cuota_parlay = 1.0
@@ -707,9 +712,10 @@ for idx, (_, r) in enumerate(parlay_ia.iterrows()):
 
     c1, c2, c3, c4 = st.columns([3.5, 1.3, 1.5, 1.7])
     with c1:
-        st.markdown(f"**{idx + 1}. {r['Jugador']} — {r['Mercado']} {r['Linea_Ratonera']}**")
+        alerta_badge = f" · ⚠️ {r['Alerta']}" if r["Alerta"] != "OK" else ""
+        st.markdown(f"**{idx + 1}. {r['Jugador']} ({r['Equipo']}) — {r['Mercado']} {r['Linea_Ratonera']}**")
         st.caption(
-            f"{r['Partido']} · Salud: **{r['Salud']}** · Clima: **{r['Clima']}**  \n"
+            f"{r['Partido']} · Salud: **{r['Salud']}** · Clima: **{r['Clima']}**{alerta_badge}  \n"
             f"Piso IA: {r['Piso_IA_20']} · Mediana: {r['Mediana_IA']} · Hit L6: {r['Hit_L6']} · CV: {r['CV']}"
         )
     with c2:
@@ -748,18 +754,18 @@ m2.metric("Prob. Real de Acierto", f"{prob_conjunta * 100:.1f}%")
 m3.metric("Cobro Estimado", f"${cobro_estimado:,.2f} MXN", delta=f"Ganancia: +${cobro_estimado - monto_apuesta:,.2f}", delta_color="off")
 m4.metric("Veredicto IA", "JUGAR" if (prob_conjunta >= 0.50 and ev_total >= -3.0) else "REVISAR MOMIOS", delta=f"EV: {ev_total:+.1f}%")
 
-# --- SECCIÓN 2: CANDIDATOS APROBADOS Y DESCARTADOS ---
+# --- TABLAS DE DETALLE ---
 st.divider()
-with st.expander(f"Ver todos los candidatos aprobados ({len(df_picks)})"):
+with st.expander(f"Ver todos los jugadores proyectados ({len(df_picks)})", expanded=es_un_solo_partido):
     cols_ver = [
-        "Mercado", "Jugador", "Partido", "Salud", "Clima", "Linea_Ratonera",
+        "Mercado", "Jugador", "Equipo", "Salud", "Clima", "Linea_Ratonera",
         "Piso_IA_20", "Mediana_IA", "Prob_IA_%", "Hit_L6", "CV", "Score_IA", "Alerta"
     ]
     st.dataframe(df_picks[cols_ver], use_container_width=True, hide_index=True)
 
-with st.expander(f"Jugadores descartados automáticamente por lesión o mal clima ({len(df_vetados)})"):
+with st.expander(f"Descartados automáticamente por lesión o clima ({len(df_vetados)})"):
     if df_vetados.empty:
-        st.info("Ningún candidato fue vetado esta semana por lesión o mal clima.")
+        st.info("Ningún jugador fue descartado por lesión o mal clima en este filtro.")
     else:
-        cols_veto = ["Mercado", "Jugador", "Partido", "Linea_Ratonera", "Prob_IA_%", "Salud", "Clima", "Motivo_Veto"]
+        cols_veto = ["Mercado", "Jugador", "Equipo", "Linea_Ratonera", "Prob_IA_%", "Salud", "Clima", "Motivo_Veto"]
         st.dataframe(df_vetados[cols_veto], use_container_width=True, hide_index=True)

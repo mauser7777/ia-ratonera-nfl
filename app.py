@@ -12,7 +12,7 @@ import numpy as np
 import lightgbm as lgb
 from scipy.stats import norm, poisson
 
-st.set_page_config(page_title="IA NFL · Picks y Parlays", layout="wide")
+st.set_page_config(page_title="IA NFL · Picks y Auditoría", layout="wide")
 
 ESTADIOS_NFL = {
     "ARI": (33.5276, -112.2626), "ATL": (33.7554, -84.4008), "BAL": (39.2780, -76.6227),
@@ -108,7 +108,30 @@ def estimar_momio_casa(prob_pct, margen=1.05):
 def fmt_spread(val):
     if val == 0:
         return "PK"
-    return f"{val:+.1f}".replace(".0", ".0")
+    return f"{val:+.1f}"
+
+
+# --- 0. CARGA BASE EN CACHÉ (PERMITE CAMBIAR DE SEMANA SIN REDESCARGAR) ---
+@st.cache_data(ttl=14400, show_spinner="Descargando base histórica NFL (3 temporadas)...")
+def cargar_datos_base_nfl():
+    temporada_actual = nfl.get_current_season()
+    temporadas = [temporada_actual - 2, temporada_actual - 1, temporada_actual]
+
+    stats = nfl.load_player_stats(temporadas).to_pandas()
+    sched = nfl.load_schedules(temporadas).to_pandas()
+
+    team_col = "team" if "team" in stats.columns else "recent_team"
+    stats = stats.rename(columns={team_col: "team"})
+    stats["team"] = stats["team"].apply(norm_team)
+    sched["home_team"] = sched["home_team"].apply(norm_team)
+    sched["away_team"] = sched["away_team"].apply(norm_team)
+
+    if "season_type" in stats.columns:
+        stats = stats[stats["season_type"] == "REG"].copy()
+    if "game_type" in sched.columns:
+        sched = sched[sched["game_type"] == "REG"].copy()
+
+    return temporada_actual, stats, sched
 
 
 # --- 1. LESIONADOS EN VIVO (ESPN) ---
@@ -194,7 +217,7 @@ def obtener_clima_partidos(partidos_clave):
             dias_diff = (fecha_juego - hoy).days
             if dias_diff < -1 or dias_diff > 15:
                 clima_por_local[ht] = {
-                    "estado": "SIN_DATOS", "texto": f"Fuera de rango ({gameday})",
+                    "estado": "SIN_DATOS", "texto": f"Histórico / Fuera rango ({gameday})",
                     "viento": 0.0, "rafagas": 0.0, "lluvia": 0.0, "temp": None,
                 }
                 continue
@@ -262,32 +285,14 @@ def obtener_clima_partidos(partidos_clave):
     return clima_por_local
 
 
-# --- 3. MOTOR COMPLETO NFL (10 MERCADOS CON RANGOS REALES DE CASA) ---
-@st.cache_data(ttl=21600, show_spinner="Entrenando IA para los 10 mercados NFL...")
-def generar_predicciones_nfl(perfil_lineas):
+# --- 3. MOTOR IA POR SEMANA (SIN FUGA DE DATOS DEL FUTURO) ---
+@st.cache_data(ttl=14400, show_spinner="Entrenando IA para la semana seleccionada...")
+def generar_predicciones_semana(perfil_lineas, semana_obj):
     es_normal = (perfil_lineas == "Normal de Casa (Estándar)")
-    temporada_actual = nfl.get_current_season()
-    temporadas = [temporada_actual - 2, temporada_actual - 1, temporada_actual]
+    temporada_actual, stats_raw, sched_raw = cargar_datos_base_nfl()
+    stats = stats_raw.copy()
+    sched = sched_raw.copy()
 
-    stats = nfl.load_player_stats(temporadas).to_pandas()
-    sched = nfl.load_schedules(temporadas).to_pandas()
-
-    team_col = "team" if "team" in stats.columns else "recent_team"
-    stats = stats.rename(columns={team_col: "team"})
-    stats["team"] = stats["team"].apply(norm_team)
-    sched["home_team"] = sched["home_team"].apply(norm_team)
-    sched["away_team"] = sched["away_team"].apply(norm_team)
-
-    if "season_type" in stats.columns:
-        stats = stats[stats["season_type"] == "REG"].copy()
-    if "game_type" in sched.columns:
-        sched = sched[sched["game_type"] == "REG"].copy()
-
-    sched_actual = sched[sched["season"] == temporada_actual]
-    pendientes = sched_actual[sched_actual["result"].isna()]
-    semana_obj = int(pendientes["week"].min()) if len(pendientes) > 0 else int(sched_actual["week"].max())
-
-    # Columnas del calendario
     cols_base = ["season", "week", "home_team", "away_team", "spread_line", "total_line", "roof", "result", "home_score", "away_score"]
     for c_opt in ["gameday", "gametime", "location", "home_moneyline", "away_moneyline", "home_rest", "away_rest"]:
         if c_opt in sched.columns:
@@ -307,14 +312,19 @@ def generar_predicciones_nfl(perfil_lineas):
     s["ya_jugado"] = s["result"].notna() | ((s["gameday_str"] != "") & (s["gameday_str"] < hoy_str))
     s["es_domo"] = s["roof"].isin(["dome", "closed"]).astype(int)
     s["es_neutral"] = (s["location"].astype(str).str.lower() == "neutral").astype(int)
-    s["spread_line"] = s["spread_line"].fillna(0.0)  # En nflverse: >0 significa local favorito
+    s["spread_line"] = s["spread_line"].fillna(0.0)
     s["total_line"] = s["total_line"].fillna(44.5)
     s["home_rest"] = s["home_rest"].fillna(7)
     s["away_rest"] = s["away_rest"].fillna(7)
 
     def etiqueta_juego(row):
         pref = "HOY · " if row["gameday_str"] == hoy_str else (f"{row['gameday_str']} · " if row["gameday_str"] else "")
-        suf = " [Finalizado]" if row["ya_jugado"] else ""
+        if pd.notna(row["home_score"]) and pd.notna(row["away_score"]):
+            suf = f" [{int(row['away_score'])}-{int(row['home_score'])} Final]"
+        elif row["ya_jugado"]:
+            suf = " [Finalizado]"
+        else:
+            suf = ""
         return f"{pref}{row['away_team']} @ {row['home_team']}{suf}"
 
     s["partido_filtro"] = s.apply(etiqueta_juego, axis=1)
@@ -348,32 +358,34 @@ def generar_predicciones_nfl(perfil_lineas):
         for _, r in s_obj.iterrows()
     )
 
-    # ==========================================================
-    # BLOQUE A: MODELOS DE PARTIDO (MONEYLINE, SPREAD Y GOLES DE CAMPO TOTALES)
-    # ==========================================================
+    # --- BLOQUE A: MERCADOS DE PARTIDO ---
     resultados_partido = []
 
-    # 1) Estadísticas móviles por equipo (puntos a favor, en contra, margen y FG)
-    s_hist_pts = s.dropna(subset=["home_score", "away_score"]).copy()
+    # Usar estrictamente juegos ANTERIORES a semana_obj para entrenar y sacar promedios
+    s_prev_pts = s[
+        ((s["season"] < temporada_actual) | (s["week"] < semana_obj)) &
+        s["home_score"].notna() & s["away_score"].notna()
+    ].copy()
+
     eq_h = pd.DataFrame({
-        "season": s_hist_pts["season"], "week": s_hist_pts["week"],
-        "team": s_hist_pts["home_team"], "opp": s_hist_pts["away_team"],
-        "pf": s_hist_pts["home_score"], "pa": s_hist_pts["away_score"],
-        "win": (s_hist_pts["home_score"] > s_hist_pts["away_score"]).astype(float),
+        "season": s_prev_pts["season"], "week": s_prev_pts["week"],
+        "team": s_prev_pts["home_team"], "opp": s_prev_pts["away_team"],
+        "pf": s_prev_pts["home_score"], "pa": s_prev_pts["away_score"],
+        "win": (s_prev_pts["home_score"] > s_prev_pts["away_score"]).astype(float),
     })
     eq_a = pd.DataFrame({
-        "season": s_hist_pts["season"], "week": s_hist_pts["week"],
-        "team": s_hist_pts["away_team"], "opp": s_hist_pts["home_team"],
-        "pf": s_hist_pts["away_score"], "pa": s_hist_pts["home_score"],
-        "win": (s_hist_pts["away_score"] > s_hist_pts["home_score"]).astype(float),
+        "season": s_prev_pts["season"], "week": s_prev_pts["week"],
+        "team": s_prev_pts["away_team"], "opp": s_prev_pts["home_team"],
+        "pf": s_prev_pts["away_score"], "pa": s_prev_pts["home_score"],
+        "win": (s_prev_pts["away_score"] > s_prev_pts["home_score"]).astype(float),
     })
     eq_logs = pd.concat([eq_h, eq_a], ignore_index=True).sort_values(["team", "season", "week"])
     eq_logs["diff"] = eq_logs["pf"] - eq_logs["pa"]
 
-    # Agregar FG hechos y permitidos si la columna existe
     tiene_fg = "fg_made" in stats.columns
     if tiene_fg:
-        fg_team = stats.groupby(["season", "week", "team"], as_index=False)["fg_made"].sum()
+        stats_prev = stats[(stats["season"] < temporada_actual) | (stats["week"] < semana_obj)]
+        fg_team = stats_prev.groupby(["season", "week", "team"], as_index=False)["fg_made"].sum()
         eq_logs = eq_logs.merge(fg_team, on=["season", "week", "team"], how="left")
         eq_logs["fg_made"] = eq_logs["fg_made"].fillna(0.0)
         fg_opp = fg_team.rename(columns={"team": "opp", "fg_made": "fg_allowed"})
@@ -391,15 +403,12 @@ def generar_predicciones_nfl(perfil_lineas):
     eq_logs["fg_for_L5"] = geq["fg_made"].transform(lambda x: x.shift(1).rolling(5, min_periods=2).mean())
     eq_logs["fg_alw_L5"] = geq["fg_allowed"].transform(lambda x: x.shift(1).rolling(5, min_periods=2).mean())
 
-    # Snapshot actual (últimos 5 juegos reales antes de semana_obj)
-    eq_prev = eq_logs[(eq_logs["season"] < temporada_actual) | (eq_logs["week"] < semana_obj)]
-    eq_snap = eq_prev.groupby("team").tail(5).groupby("team", as_index=False).agg(
+    eq_snap = eq_logs.groupby("team").tail(5).groupby("team", as_index=False).agg(
         pf_L5=("pf", "mean"), pa_L5=("pa", "mean"), diff_L5=("diff", "mean"),
         win_L5=("win", "mean"), fg_for_L5=("fg_made", "mean"), fg_alw_L5=("fg_allowed", "mean"),
     )
 
-    # Construir dataset de partidos para entrenar ML/Spread y Total FGs
-    games_df = s.copy()
+    games_df = s[(s["season"] < temporada_actual) | (s["week"] < semana_obj)].copy()
     if tiene_fg:
         fg_h = fg_team.rename(columns={"team": "home_team", "fg_made": "home_fg"})
         fg_a = fg_team.rename(columns={"team": "away_team", "fg_made": "away_fg"})
@@ -426,21 +435,15 @@ def generar_predicciones_nfl(perfil_lineas):
         "spread_line", "total_line", "es_domo", "es_neutral", "rest_diff",
         "h_pf", "h_pa", "h_diff", "h_win", "a_pf", "a_pa", "a_diff", "a_win"
     ]
-    train_g = games_df[
-        ((games_df["season"] < temporada_actual) | (games_df["week"] < semana_obj)) &
-        games_df["result"].notna()
-    ].dropna(subset=feats_game + ["result"])
+    train_g = games_df[games_df["result"].notna()].dropna(subset=feats_game + ["result"])
 
-    # Entrenar modelo de margen (Home - Away)
     m_margin = lgb.LGBMRegressor(
         n_estimators=180, learning_rate=0.03, max_depth=3,
         min_child_samples=25, random_state=42, verbose=-1
     ).fit(train_g[feats_game], train_g["result"])
 
-    # Desviación estándar real de márgenes NFL (~13.2 pts)
     resid_std = float(np.clip(np.std(train_g["result"] - m_margin.predict(train_g[feats_game])), 11.5, 14.5))
 
-    # Entrenar modelo de Goles de Campo Totales del partido
     feats_fg = [
         "total_line", "abs_spread", "es_domo",
         "h_pf", "h_pa", "a_pf", "a_pa",
@@ -448,17 +451,13 @@ def generar_predicciones_nfl(perfil_lineas):
     ]
     m_fg = None
     if tiene_fg:
-        train_fg = games_df[
-            ((games_df["season"] < temporada_actual) | (games_df["week"] < semana_obj)) &
-            games_df["total_fg"].notna()
-        ].dropna(subset=feats_fg + ["total_fg"])
+        train_fg = games_df[games_df["total_fg"].notna()].dropna(subset=feats_fg + ["total_fg"])
         if len(train_fg) > 50:
             m_fg = lgb.LGBMRegressor(
                 objective="poisson", n_estimators=160, learning_rate=0.03,
                 max_depth=3, min_child_samples=25, random_state=42, verbose=-1
             ).fit(train_fg[feats_fg], train_fg["total_fg"])
 
-    # Predecir juegos de semana objetivo
     g_obj = s_obj.copy()
     g_obj = g_obj.merge(
         eq_snap.rename(columns={
@@ -479,21 +478,17 @@ def generar_predicciones_nfl(perfil_lineas):
             g_obj[c] = g_obj[c].fillna(train_g[c].median() if c in train_g.columns else 0.0)
 
     if not g_obj.empty:
-        # Mezcla 65% IA + 35% línea de Vegas para estabilidad realista
         pred_raw = m_margin.predict(g_obj[feats_game])
         g_obj["pred_margin"] = 0.65 * pred_raw + 0.35 * g_obj["spread_line"]
-        if m_fg is not None:
-            g_obj["pred_fg"] = np.clip(m_fg.predict(g_obj[feats_fg]), 1.8, 5.2)
-        else:
-            g_obj["pred_fg"] = 3.2
+        g_obj["pred_fg"] = np.clip(m_fg.predict(g_obj[feats_fg]), 1.8, 5.2) if m_fg is not None else 3.2
 
         for _, r in g_obj.iterrows():
             ht, at = r["home_team"], r["away_team"]
             gkey = "-".join(sorted([ht, at]))
             margen = float(r["pred_margin"])
-            vegas_sp = float(r["spread_line"])  # >0 = local favorito
+            vegas_sp = float(r["spread_line"])
 
-            # --- A1. MONEYLINE ---
+            # A1. MONEYLINE
             prob_home_win = float(1 - norm.cdf(0.0, loc=margen, scale=resid_std))
             prob_away_win = 1.0 - prob_home_win
             if prob_home_win >= prob_away_win:
@@ -503,57 +498,36 @@ def generar_predicciones_nfl(perfil_lineas):
                 ganador, prob_ml, ml_us = at, prob_away_win, r["away_moneyline"]
                 racha_txt = f"Win L5: {int(round(r['a_win']*5))}/5"
 
-            ml_dec = americano_a_dec(ml_us)
-            if ml_dec is None:
-                ml_dec = estimar_momio_casa(prob_ml * 100)
-
+            ml_dec = americano_a_dec(ml_us) or estimar_momio_casa(prob_ml * 100)
             prob_ml_pct = round(prob_ml * 100, 1)
-            # Evitar picks de moneda al aire (<56%) en ML
             if prob_ml_pct >= 56.0:
                 resultados_partido.append({
-                    "Tipo": "PARTIDO",
-                    "Mercado": "Moneyline",
-                    "Jugador": f"{ganador} (Ganador)",
-                    "Equipo": ganador,
-                    "Local_Estadio": ht,
-                    "Partido": f"{at} @ {ht}",
-                    "Partido_Filtro": r["partido_filtro"],
+                    "Tipo": "PARTIDO", "Mercado": "Moneyline",
+                    "Jugador": f"{ganador} (Ganador)", "player_id": "",
+                    "Equipo": ganador, "Local_Estadio": ht,
+                    "Partido": f"{at} @ {ht}", "Partido_Filtro": r["partido_filtro"],
                     "Ya_Jugado": bool(r["ya_jugado"]),
-                    "Total_Vegas": r["total_line"],
-                    "Spread_Abs": abs(vegas_sp),
+                    "Total_Vegas": r["total_line"], "Spread_Abs": abs(vegas_sp),
                     "Domo": "Sí" if r["es_domo"] == 1 else "No",
                     "Linea_Ratonera": f"{ganador} ML",
-                    "Piso_IA_20": round(abs(margen), 1),
-                    "Mediana_IA": round(abs(margen), 1),
-                    "Prob_IA_%": prob_ml_pct,
-                    "Hit_L6": racha_txt,
-                    "CV": 0.22,
+                    "Piso_IA_20": round(abs(margen), 1), "Mediana_IA": round(abs(margen), 1),
+                    "Prob_IA_%": prob_ml_pct, "Hit_L6": racha_txt, "CV": 0.22,
                     "Momio_Ref_Dec": round(ml_dec, 2),
-                    "Score_Base": round(prob_ml_pct + 4.0, 1),
-                    "Alerta_Base": "OK",
-                    "_es_aereo": False,
-                    "_es_fg": False,
-                    "_dir_fg": "",
-                    "_hit_rate": max(r["h_win"], r["a_win"]),
-                    "_game_key": gkey,
+                    "Score_Base": round(prob_ml_pct + 4.0, 1), "Alerta_Base": "OK",
+                    "_es_aereo": False, "_es_fg": False, "_dir_fg": "",
+                    "_target_col": "", "_umbral_hit": 0.0,
+                    "_hit_rate": max(r["h_win"], r["a_win"]), "_game_key": gkey,
                 })
 
-            # --- A2. SPREAD (Normal: línea Vegas | Ratonero: +3.5 pts alternativos reales) ---
+            # A2. SPREAD
             colchon = 0.0 if es_normal else 3.5
-            # Probabilidad de cubrir para local (result > vegas_sp - colchon) y visita (result < vegas_sp + colchon)
             p_home_cov = float(1 - norm.cdf(vegas_sp - colchon, loc=margen, scale=resid_std))
             p_away_cov = float(norm.cdf(vegas_sp + colchon, loc=margen, scale=resid_std))
-
             if p_home_cov >= p_away_cov:
-                eq_sp = ht
-                linea_sp_num = -vegas_sp + colchon
-                prob_sp = p_home_cov
+                eq_sp, linea_sp_num, prob_sp = ht, -vegas_sp + colchon, p_home_cov
             else:
-                eq_sp = at
-                linea_sp_num = vegas_sp + colchon
-                prob_sp = p_away_cov
+                eq_sp, linea_sp_num, prob_sp = at, vegas_sp + colchon, p_away_cov
 
-            # Redondear a .5 real de casa de apuestas
             linea_sp_num = round(linea_sp_num * 2) / 2.0
             prob_sp_pct = round(prob_sp * 100, 1)
             momio_sp = 1.91 if es_normal else estimar_momio_casa(prob_sp_pct, margen=1.06)
@@ -561,93 +535,69 @@ def generar_predicciones_nfl(perfil_lineas):
 
             if prob_sp_pct >= (53.5 if es_normal else 63.0):
                 resultados_partido.append({
-                    "Tipo": "PARTIDO",
-                    "Mercado": "Spread",
-                    "Jugador": f"{eq_sp} (Hándicap)",
-                    "Equipo": eq_sp,
-                    "Local_Estadio": ht,
-                    "Partido": f"{at} @ {ht}",
-                    "Partido_Filtro": r["partido_filtro"],
+                    "Tipo": "PARTIDO", "Mercado": "Spread",
+                    "Jugador": f"{eq_sp} (Hándicap)", "player_id": "",
+                    "Equipo": eq_sp, "Local_Estadio": ht,
+                    "Partido": f"{at} @ {ht}", "Partido_Filtro": r["partido_filtro"],
                     "Ya_Jugado": bool(r["ya_jugado"]),
-                    "Total_Vegas": r["total_line"],
-                    "Spread_Abs": abs(vegas_sp),
+                    "Total_Vegas": r["total_line"], "Spread_Abs": abs(vegas_sp),
                     "Domo": "Sí" if r["es_domo"] == 1 else "No",
                     "Linea_Ratonera": etiqueta_sp,
-                    "Piso_IA_20": round(margen, 1),
-                    "Mediana_IA": round(vegas_sp, 1),
-                    "Prob_IA_%": prob_sp_pct,
-                    "Hit_L6": f"Margen IA: {margen:+.1f}",
-                    "CV": 0.25,
+                    "Piso_IA_20": round(margen, 1), "Mediana_IA": round(vegas_sp, 1),
+                    "Prob_IA_%": prob_sp_pct, "Hit_L6": f"Margen IA: {margen:+.1f}", "CV": 0.25,
                     "Momio_Ref_Dec": round(momio_sp, 2),
-                    "Score_Base": round(prob_sp_pct + 2.0, 1),
-                    "Alerta_Base": "OK",
-                    "_es_aereo": False,
-                    "_es_fg": False,
-                    "_dir_fg": "",
-                    "_hit_rate": 0.70,
-                    "_game_key": gkey,
+                    "Score_Base": round(prob_sp_pct + 2.0, 1), "Alerta_Base": "OK",
+                    "_es_aereo": False, "_es_fg": False, "_dir_fg": "",
+                    "_target_col": "", "_umbral_hit": linea_sp_num,
+                    "_hit_rate": 0.70, "_game_key": gkey,
                 })
 
-            # --- A3. GOLES DE CAMPO TOTALES DEL PARTIDO ---
+            # A3. GOLES DE CAMPO TOTALES
             mu_fg = float(r["pred_fg"])
             if es_normal:
-                # Línea principal típica de casas: 3.5 (o 2.5 si proyecta muy bajo)
                 linea_fg = 3.5 if mu_fg >= 3.0 else 2.5
                 p_over = float(1 - poisson.cdf(int(np.floor(linea_fg)), mu=mu_fg))
                 p_under = 1.0 - p_over
-                if p_over >= p_under:
-                    dir_fg, prob_fg = "Over", p_over
-                else:
-                    dir_fg, prob_fg = "Under", p_under
+                dir_fg, prob_fg = ("Over", p_over) if p_over >= p_under else ("Under", p_under)
             else:
-                # Ratonero realista: Over 2.5 FG (3+ en el juego) o Under 4.5 FG (<=4 en el juego)
                 p_o25 = float(1 - poisson.cdf(2, mu=mu_fg))
                 p_u45 = float(poisson.cdf(4, mu=mu_fg))
-                if p_o25 >= p_u45:
-                    dir_fg, linea_fg, prob_fg = "Over", 2.5, p_o25
-                else:
-                    dir_fg, linea_fg, prob_fg = "Under", 4.5, p_u45
+                dir_fg, linea_fg, prob_fg = ("Over", 2.5, p_o25) if p_o25 >= p_u45 else ("Under", 4.5, p_u45)
 
             prob_fg_pct = round(prob_fg * 100, 1)
             if prob_fg_pct >= (56.0 if es_normal else 65.0):
                 resultados_partido.append({
-                    "Tipo": "PARTIDO",
-                    "Mercado": "Goles de Campo Totales",
-                    "Jugador": f"Total FG ({at} @ {ht})",
-                    "Equipo": ht,
-                    "Local_Estadio": ht,
-                    "Partido": f"{at} @ {ht}",
-                    "Partido_Filtro": r["partido_filtro"],
+                    "Tipo": "PARTIDO", "Mercado": "Goles de Campo Totales",
+                    "Jugador": f"Total FG ({at} @ {ht})", "player_id": "",
+                    "Equipo": ht, "Local_Estadio": ht,
+                    "Partido": f"{at} @ {ht}", "Partido_Filtro": r["partido_filtro"],
                     "Ya_Jugado": bool(r["ya_jugado"]),
-                    "Total_Vegas": r["total_line"],
-                    "Spread_Abs": abs(vegas_sp),
+                    "Total_Vegas": r["total_line"], "Spread_Abs": abs(vegas_sp),
                     "Domo": "Sí" if r["es_domo"] == 1 else "No",
                     "Linea_Ratonera": f"{dir_fg} {linea_fg} FG",
-                    "Piso_IA_20": round(max(0, mu_fg - 1.0), 1),
-                    "Mediana_IA": round(mu_fg, 2),
+                    "Piso_IA_20": round(max(0, mu_fg - 1.0), 1), "Mediana_IA": round(mu_fg, 2),
                     "Prob_IA_%": prob_fg_pct,
-                    "Hit_L6": f"Prom. conj: {r['h_fg_for'] + r['a_fg_for']:.1f} FG",
-                    "CV": 0.28,
+                    "Hit_L6": f"Prom. conj: {r['h_fg_for'] + r['a_fg_for']:.1f} FG", "CV": 0.28,
                     "Momio_Ref_Dec": estimar_momio_casa(prob_fg_pct),
                     "Score_Base": round(prob_fg_pct + (2.0 if r["es_domo"] == 1 and dir_fg == "Over" else 0.0), 1),
                     "Alerta_Base": "OK",
-                    "_es_aereo": False,
-                    "_es_fg": True,
-                    "_dir_fg": dir_fg,
-                    "_hit_rate": prob_fg,
-                    "_game_key": gkey,
+                    "_es_aereo": False, "_es_fg": True, "_dir_fg": dir_fg,
+                    "_target_col": "fg_made", "_umbral_hit": linea_fg,
+                    "_hit_rate": prob_fg, "_game_key": gkey,
                 })
 
-    # ==========================================================
-    # BLOQUE B: 7 MERCADOS DE JUGADORES CON RANGOS REALES DE CASA
-    # ==========================================================
+    # --- BLOQUE B: 7 MERCADOS DE JUGADORES ---
     def correr_mercado_jugador(cfg):
         target_col = cfg["target"]
         vol_col = cfg["vol"]
         if target_col not in stats.columns or vol_col not in stats.columns:
             return pd.DataFrame()
 
-        df = stats[stats["position"].isin(cfg["pos"])].copy()
+        # Solo filas anteriores a semana_obj (cero fuga de datos para backtesting real)
+        df = stats[
+            stats["position"].isin(cfg["pos"]) &
+            ((stats["season"] < temporada_actual) | (stats["week"] < semana_obj))
+        ].copy()
         df[target_col] = df[target_col].fillna(0.0)
         df[vol_col] = df[vol_col].fillna(0.0)
         df = df.merge(team_games, on=["season", "week", "team"], how="inner")
@@ -680,13 +630,11 @@ def generar_predicciones_nfl(perfil_lineas):
             "def_allowed_L5", "is_home", "team_spread", "abs_spread", "total_line", "es_domo"
         ]
 
-        train = df[(df["season"] < temporada_actual) | (df["week"] < semana_obj)].dropna(subset=feats + [target_col])
+        train = df.dropna(subset=feats + [target_col])
         params = dict(
             n_estimators=180, learning_rate=0.035, max_depth=4,
             min_child_samples=25, random_state=42, verbose=-1
         )
-
-        # Cuantil objetivo según estilo elegido: Normal usa 0.40 (cerca de línea estándar), Ratonero Realista usa 0.28
         alpha_obj = 0.40 if es_normal else 0.28
         if cfg.get("usa_poisson", False):
             m_low = lgb.LGBMRegressor(objective="poisson", **params).fit(train[feats], np.maximum(train[target_col], 0))
@@ -695,13 +643,12 @@ def generar_predicciones_nfl(perfil_lineas):
             m_low = lgb.LGBMRegressor(objective="quantile", alpha=alpha_obj, **params).fit(train[feats], train[target_col])
             m_med = lgb.LGBMRegressor(objective="quantile", alpha=0.50, **params).fit(train[feats], train[target_col])
 
-        hist = df[(df["season"] < temporada_actual) | (df["week"] < semana_obj)].copy()
-        activos_ids = hist[
-            (hist["season"] == temporada_actual) & (hist["week"] >= max(1, semana_obj - 3))
+        activos_ids = df[
+            (df["season"] == temporada_actual) & (df["week"] >= max(1, semana_obj - 3))
         ]["player_id"].unique()
 
         filas_pred = []
-        for pid, grp in hist[hist["player_id"].isin(activos_ids)].groupby("player_id"):
+        for pid, grp in df[df["player_id"].isin(activos_ids)].groupby("player_id"):
             if len(grp) < 4:
                 continue
             ult6 = grp.tail(6)
@@ -749,36 +696,26 @@ def generar_predicciones_nfl(perfil_lineas):
         resultados = []
         for _, r in pred_df.iterrows():
             if cfg.get("usa_poisson", False):
-                # Ejemplo: QB Pases de TD -> líneas reales 0.5 (1+ TD), 1.5 (2+ TDs), 2.5 (3+ TDs)
                 mu = float(r["Pred_Med"])
-                if es_normal:
-                    linea_casa = 1.5 if mu >= 1.55 else 0.5
-                else:
-                    linea_casa = 1.5 if mu >= 2.05 else 0.5
+                linea_casa = (1.5 if mu >= 1.55 else 0.5) if es_normal else (1.5 if mu >= 2.05 else 0.5)
                 linea_casa = max(min_casa, linea_casa)
                 prob = float(1 - poisson.cdf(int(np.floor(linea_casa)), mu=mu))
                 etiqueta_linea = f"Over {linea_casa}"
                 umbral_hit = linea_casa
             else:
-                # Forzar rango real de casa de apuestas (nunca líneas imposibles)
                 if es_normal:
-                    # Línea .5 realista cercana al rango estándar
-                    base = max(min_casa, np.floor(r["Pred_Low"] / paso) * paso + 0.5)
-                    linea_casa = round(base, 1)
+                    linea_casa = round(max(min_casa, np.floor(r["Pred_Low"] / paso) * paso + 0.5), 1)
                     etiqueta_linea = f"Over {linea_casa}"
                     umbral_hit = linea_casa
                 else:
-                    # Línea alternativa realista (ej. 200+, 40+, 3.5+)
                     if cfg["es_conteo"]:
-                        base = max(min_casa, np.floor(r["Pred_Low"]) - 0.5)
-                        linea_casa = round(max(min_casa, base), 1)
+                        linea_casa = round(max(min_casa, np.floor(r["Pred_Low"]) - 0.5), 1)
                         etiqueta_linea = f"Over {linea_casa}"
                         umbral_hit = linea_casa
                     else:
-                        base = max(min_casa, np.floor(r["Pred_Low"] / paso) * paso)
-                        linea_casa = int(base)
+                        linea_casa = int(max(min_casa, np.floor(r["Pred_Low"] / paso) * paso))
                         etiqueta_linea = f"{linea_casa}+"
-                        umbral_hit = linea_casa
+                        umbral_hit = float(linea_casa)
 
                 sigma_q = (r["Pred_Med"] - r["Pred_Low"]) / max(z_alpha, 0.25)
                 sigma = max(sigma_q, float(r["std_6"]) * 0.75, cfg["min_sigma"])
@@ -789,7 +726,6 @@ def generar_predicciones_nfl(perfil_lineas):
                 else:
                     prob = float(1 - norm.cdf(linea_casa, loc=r["Pred_Med"], scale=sigma))
 
-            # Cap realista para evitar 99.9% irreales
             prob = float(np.clip(prob, 0.05, 0.90))
             prob_pct = round(prob * 100, 1)
 
@@ -813,31 +749,24 @@ def generar_predicciones_nfl(perfil_lineas):
 
             gkey = "-".join(sorted([str(r["team"]), str(r["opponent"])]))
             resultados.append({
-                "Tipo": "JUGADOR",
-                "Mercado": cfg["nombre"],
-                "Jugador": r["Jugador"],
-                "Equipo": r["team"],
-                "Local_Estadio": r["home_team"],
+                "Tipo": "JUGADOR", "Mercado": cfg["nombre"],
+                "Jugador": r["Jugador"], "player_id": str(r["player_id"]),
+                "Equipo": r["team"], "Local_Estadio": r["home_team"],
                 "Partido": f"{r['team']} vs {r['opponent']}",
                 "Partido_Filtro": r["partido_filtro"],
                 "Ya_Jugado": bool(r["ya_jugado"]),
-                "Total_Vegas": r["total_line"],
-                "Spread_Abs": r["abs_spread"],
+                "Total_Vegas": r["total_line"], "Spread_Abs": r["abs_spread"],
                 "Domo": "Sí" if r["es_domo"] == 1 else "No",
                 "Linea_Ratonera": etiqueta_linea,
                 "Piso_IA_20": round(float(r["Pred_Low"]), 1),
                 "Mediana_IA": round(float(r["Pred_Med"]), 1),
-                "Prob_IA_%": prob_pct,
-                "Hit_L6": f"{hits}/{total_g}",
+                "Prob_IA_%": prob_pct, "Hit_L6": f"{hits}/{total_g}",
                 "CV": round(float(r["cv_6"]), 2),
                 "Momio_Ref_Dec": estimar_momio_casa(prob_pct),
-                "Score_Base": round(score, 1),
-                "Alerta_Base": alerta_base,
-                "_es_aereo": cfg["es_aereo"],
-                "_es_fg": False,
-                "_dir_fg": "",
-                "_hit_rate": hit_rate,
-                "_game_key": gkey,
+                "Score_Base": round(score, 1), "Alerta_Base": alerta_base,
+                "_es_aereo": cfg["es_aereo"], "_es_fg": False, "_dir_fg": "",
+                "_target_col": target_col, "_umbral_hit": float(umbral_hit),
+                "_hit_rate": hit_rate, "_game_key": gkey,
             })
 
         return pd.DataFrame(resultados)
@@ -873,9 +802,10 @@ def generar_predicciones_nfl(perfil_lineas):
             bloques.append(res_m)
 
     tabla = pd.concat([b for b in bloques if not b.empty], ignore_index=True) if bloques else pd.DataFrame()
-    return temporada_actual, semana_obj, tabla, partidos_clave
+    return tabla, partidos_clave, s_obj
 
 
+# --- 4. FILTROS EN VIVO (SOLO PARA JUEGOS QUE AÚN NO SE JUEGAN) ---
 def aplicar_filtros_en_vivo(df, por_nombre, por_equipo_corta, clima_por_local, vetar_cuestionables, vetar_mal_clima):
     if df.empty:
         return df, pd.DataFrame()
@@ -889,7 +819,16 @@ def aplicar_filtros_en_vivo(df, por_nombre, por_equipo_corta, clima_por_local, v
         es_vetado = False
         motivo = []
 
-        # 1) Lesiones (solo aplica a mercados de jugador)
+        # En juegos ya jugados (auditoría), NO aplicar lesionados ni clima de hoy
+        if r["Ya_Jugado"]:
+            estados_salud.append("Histórico")
+            climas_txt.append("Domo" if r["Domo"] == "Sí" else "Histórico")
+            alertas_finales.append(alerta)
+            scores_finales.append(round(score, 1))
+            vetados.append(False)
+            motivos_veto.append("")
+            continue
+
         if r["Tipo"] == "JUGADOR":
             les = buscar_estado_lesion(r["Jugador"], r["Equipo"], por_nombre, por_equipo_corta)
             if les:
@@ -911,7 +850,6 @@ def aplicar_filtros_en_vivo(df, por_nombre, por_equipo_corta, clima_por_local, v
         else:
             salud_txt = "Mercado equipo"
 
-        # 2) Clima
         c = clima_por_local.get(norm_team(r["Local_Estadio"]), {"estado": "SIN_DATOS", "texto": "Sin datos"})
         climas_txt.append(c["texto"])
 
@@ -937,7 +875,7 @@ def aplicar_filtros_en_vivo(df, por_nombre, por_equipo_corta, clima_por_local, v
                     else:
                         alerta = "Mal clima p/ patadas"
                 else:
-                    score += 3.0  # El viento favorece Under de goles de campo
+                    score += 3.0
         elif r["Mercado"] in ("RB Yardas de Carrera", "RB Acarreos"):
             if c["estado"] == "MALO" and c.get("viento", 0) >= 24.0:
                 score += 2.0
@@ -959,6 +897,104 @@ def aplicar_filtros_en_vivo(df, por_nombre, por_equipo_corta, clima_por_local, v
     return df_activos, df_vetados
 
 
+# --- 5. CALIFICADOR REAL CONTRA RESULTADOS OFICIALES ---
+def calificar_picks_reales(df, temporada_actual, semana_obj, stats_raw, sched_raw):
+    if df.empty:
+        return df
+
+    df = df.copy()
+    sched_sem = sched_raw[(sched_raw["season"] == temporada_actual) & (sched_raw["week"] == semana_obj)].copy()
+    stats_sem = stats_raw[(stats_raw["season"] == temporada_actual) & (stats_raw["week"] == semana_obj)].copy()
+
+    juegos_info = {}
+    for _, r in sched_sem.iterrows():
+        ht, at = norm_team(r["home_team"]), norm_team(r["away_team"])
+        gkey = "-".join(sorted([ht, at]))
+        juegos_info[gkey] = {
+            "home_team": ht, "away_team": at,
+            "home_score": r.get("home_score", np.nan),
+            "away_score": r.get("away_score", np.nan),
+        }
+
+    equipos_con_stats = set(stats_sem["team"].unique()) if not stats_sem.empty else set()
+    fg_por_equipo = (
+        stats_sem.groupby("team")["fg_made"].sum().to_dict()
+        if (not stats_sem.empty and "fg_made" in stats_sem.columns) else {}
+    )
+    stats_por_pid = (
+        stats_sem.set_index(stats_sem["player_id"].astype(str)).to_dict("index")
+        if (not stats_sem.empty and "player_id" in stats_sem.columns) else {}
+    )
+
+    reales, estados = [], []
+    for _, r in df.iterrows():
+        g = juegos_info.get(r["_game_key"], {})
+        hs, as_ = g.get("home_score", np.nan), g.get("away_score", np.nan)
+        juego_terminado = pd.notna(hs) and pd.notna(as_)
+
+        if not juego_terminado:
+            reales.append("-")
+            estados.append("⏳ Pendiente")
+            continue
+
+        ht, at = g["home_team"], g["away_team"]
+        hs_i, as_i = int(hs), int(as_)
+
+        if r["Tipo"] == "PARTIDO":
+            if r["Mercado"] == "Moneyline":
+                reales.append(f"{at} {as_i} - {hs_i} {ht}")
+                ganador_real = ht if hs_i > as_i else (at if as_i > hs_i else "EMPATE")
+                if ganador_real == "EMPATE":
+                    estados.append("⚪ PUSH")
+                elif ganador_real == r["Equipo"]:
+                    estados.append("✅ GANADA")
+                else:
+                    estados.append("❌ PERDIDA")
+
+            elif r["Mercado"] == "Spread":
+                diff_eq = (hs_i - as_i) if r["Equipo"] == ht else (as_i - hs_i)
+                reales.append(f"{at} {as_i}-{hs_i} {ht} ({r['Equipo']} {diff_eq:+d})")
+                margen_cov = diff_eq + float(r["_umbral_hit"])
+                if margen_cov > 0:
+                    estados.append("✅ GANADA")
+                elif margen_cov == 0:
+                    estados.append("⚪ PUSH")
+                else:
+                    estados.append("❌ PERDIDA")
+
+            elif r["Mercado"] == "Goles de Campo Totales":
+                if ht not in equipos_con_stats or at not in equipos_con_stats:
+                    reales.append("-")
+                    estados.append("⏳ Esperando stats")
+                else:
+                    fg_tot = int(fg_por_equipo.get(ht, 0) + fg_por_equipo.get(at, 0))
+                    reales.append(f"{fg_tot} FG totales")
+                    if r["_dir_fg"] == "Over":
+                        estados.append("✅ GANADA" if fg_tot > float(r["_umbral_hit"]) else "❌ PERDIDA")
+                    else:
+                        estados.append("✅ GANADA" if fg_tot < float(r["_umbral_hit"]) else "❌ PERDIDA")
+            else:
+                reales.append("-")
+                estados.append("⏳ Pendiente")
+        else:
+            if r["Equipo"] not in equipos_con_stats:
+                reales.append("-")
+                estados.append("⏳ Esperando stats")
+            else:
+                st_jug = stats_por_pid.get(str(r["player_id"]))
+                if st_jug is None:
+                    reales.append("No jugó (DNP)")
+                    estados.append("⚪ DNP (Anulada)")
+                else:
+                    val = float(st_jug.get(r["_target_col"], 0.0) or 0.0)
+                    reales.append(f"{val:.0f}")
+                    estados.append("✅ GANADA" if val >= float(r["_umbral_hit"]) else "❌ PERDIDA")
+
+    df["Dato_Real"] = reales
+    df["Resultado"] = estados
+    return df
+
+
 def armar_parlay_automatico(df, num_patas, evitar_mismo_partido, diversificar_mercados=True):
     if df.empty:
         return pd.DataFrame()
@@ -969,9 +1005,7 @@ def armar_parlay_automatico(df, num_patas, evitar_mismo_partido, diversificar_me
     pool = pool.sort_values(["Score_IA", "Prob_IA_%"], ascending=[False, False])
 
     elegidas = []
-    jugadores_usados = set()
-    partidos_usados = set()
-    ml_spread_por_juego = set()
+    jugadores_usados, partidos_usados, ml_spread_por_juego = set(), set(), set()
     mercados_usados = {}
 
     for pasadas in (1, 2):
@@ -981,15 +1015,12 @@ def armar_parlay_automatico(df, num_patas, evitar_mismo_partido, diversificar_me
             id_unico = (row["Jugador"], row["Mercado"])
             if id_unico in jugadores_usados:
                 continue
-            # No repetir mismo jugador en 2 mercados distintos del parlay
             if row["Tipo"] == "JUGADOR" and any(j == row["Jugador"] for j, _ in jugadores_usados):
                 continue
             if evitar_mismo_partido and row["_game_key"] in partidos_usados:
                 continue
-            # No mezclar Moneyline y Spread del mismo partido (evita contradicción/redundancia)
             if row["Mercado"] in ("Moneyline", "Spread") and row["_game_key"] in ml_spread_por_juego:
                 continue
-            # Primera pasada: máximo 1 pick por mercado para variedad; segunda pasada relaja si faltan patas
             if pasadas == 1 and diversificar_mercados and mercados_usados.get(row["Mercado"], 0) >= 1:
                 continue
 
@@ -1004,25 +1035,51 @@ def armar_parlay_automatico(df, num_patas, evitar_mismo_partido, diversificar_me
 
 
 # --- INTERFAZ WEB ---
-st.title("IA NFL · Parlays con Líneas Reales de Casa")
+st.title("IA NFL · Picks, Parlays y Auditoría de Resultados")
+
+temporada_actual, stats_base, sched_base = cargar_datos_base_nfl()
+sched_temp = sched_base[sched_base["season"] == temporada_actual]
+pendientes = sched_temp[sched_temp["result"].isna()]
+semana_activa = int(pendientes["week"].min()) if len(pendientes) > 0 else int(sched_temp["week"].max())
+semanas_disponibles = sorted([int(w) for w in sched_temp["week"].dropna().unique() if 5 <= int(w) <= min(18, semana_activa + 1)])
 
 with st.sidebar:
-    st.header("Estilo de Líneas")
+    st.header("Semana y Modo")
+    idx_sem_def = semanas_disponibles.index(semana_activa) if semana_activa in semanas_disponibles else len(semanas_disponibles) - 1
+    semana_sel = st.selectbox(
+        "Semana a analizar / auditar",
+        semanas_disponibles,
+        index=idx_sem_def,
+        format_func=lambda w: f"Semana {w} (Actual)" if w == semana_activa else (f"Semana {w} (Pasada - Auditar)" if w < semana_activa else f"Semana {w} (Próxima)")
+    )
+    es_semana_pasada = (semana_sel < semana_activa)
+
     perfil_lineas = st.radio(
         "Rango de líneas",
         ["Normal de Casa (Estándar)", "Ratonero Realista (Altas alcanzables)"],
         index=0,
-        help="Normal usa líneas .5 estándar de casa; Ratonero Realista baja un escalón dentro de rangos reales."
     )
 
-temporada, semana, df_raw, partidos_clave = generar_predicciones_nfl(perfil_lineas)
-por_nombre, por_equipo_corta, total_les, err_les = obtener_lesionados_nfl()
-clima_por_local = obtener_clima_partidos(partidos_clave)
+df_raw, partidos_clave, s_obj = generar_predicciones_semana(perfil_lineas, semana_sel)
+
+# Solo consultar lesionados/clima en vivo si hay juegos pendientes en la semana seleccionada
+hay_pendientes_sem = (not df_raw.empty) and bool((~df_raw["Ya_Jugado"]).any())
+if hay_pendientes_sem:
+    por_nombre, por_equipo_corta, total_les, err_les = obtener_lesionados_nfl()
+    clima_por_local = obtener_clima_partidos(partidos_clave)
+else:
+    por_nombre, por_equipo_corta, total_les, err_les = {}, {}, 0, None
+    clima_por_local = {}
 
 with st.sidebar:
     st.divider()
     st.header("Seleccionar Partido")
-    ocultar_finalizados = st.checkbox("Ocultar juegos ya finalizados", value=True)
+    ocultar_finalizados = st.checkbox(
+        "Ocultar juegos ya finalizados",
+        value=(not es_semana_pasada) and hay_pendientes_sem,
+        help="Desactívalo para ver y auditar los resultados de juegos ya terminados."
+    )
+
     df_base_menu = df_raw[~df_raw["Ya_Jugado"]] if (not df_raw.empty and ocultar_finalizados) else df_raw
     if df_base_menu.empty:
         df_base_menu = df_raw
@@ -1042,9 +1099,7 @@ with st.sidebar:
     st.header("Configurar Parlay IA")
     num_patas = st.slider("Número de patas", 2, 6, 3)
     diversificar = st.checkbox("Variar mercados en el parlay", value=True)
-    evitar_mismo_juego = False if es_un_solo_partido else st.checkbox(
-        "Evitar repetir partido", value=True
-    )
+    evitar_mismo_juego = False if es_un_solo_partido else st.checkbox("Evitar repetir partido", value=True)
 
     st.divider()
     st.header("Blindaje en Vivo")
@@ -1057,16 +1112,12 @@ with st.sidebar:
     monto_apuesta = st.number_input("Monto a jugar ($ MXN)", min_value=10, value=100, step=50)
 
     st.divider()
-    if st.button("Refrescar Lesionados y Clima"):
-        obtener_lesionados_nfl.clear()
-        obtener_clima_partidos.clear()
-        st.rerun()
-    if st.button("Recalcular IA completa"):
+    if st.button("Refrescar Todo (Marcadores + Clima)"):
         st.cache_data.clear()
         st.rerun()
 
 if df_raw.empty:
-    st.warning("No se encontraron datos para esta jornada.")
+    st.warning("No se encontraron datos para esta semana.")
     st.stop()
 
 df_trabajo = df_raw[~df_raw["Ya_Jugado"]].copy() if ocultar_finalizados else df_raw.copy()
@@ -1080,45 +1131,47 @@ df_picks, df_vetados = aplicar_filtros_en_vivo(
     df_trabajo, por_nombre, por_equipo_corta, clima_por_local,
     vetar_cuestionables, vetar_mal_clima
 )
+df_picks = calificar_picks_reales(df_picks, temporada_actual, semana_sel, stats_base, sched_base)
 
 st.caption(
-    f"Temporada {temporada} · Semana {semana} · Estilo: **{perfil_lineas}** · "
-    f"Enfoque: **{partido_sel}** · Lesionados en vivo: {total_les} · Descartados: {len(df_vetados)}"
+    f"Temporada {temporada_actual} · **Semana {semana_sel}** · Estilo: **{perfil_lineas}** · "
+    f"Enfoque: **{partido_sel}**"
 )
 if err_les:
     st.warning(err_les)
 
-if es_un_solo_partido and not df_trabajo.empty:
-    ref = df_trabajo.iloc[0]
-    clima_j = clima_por_local.get(norm_team(ref["Local_Estadio"]), {"texto": "Sin datos"})
-    st.info(
-        f"**{partido_sel}** · Clima al kickoff: **{clima_j['texto']}** · "
-        f"Total Vegas: **{ref['Total_Vegas']} pts** · Spread Vegas: **{ref['Spread_Abs']} pts**"
-    )
-
 if df_picks.empty:
-    st.warning("No quedaron picks con los filtros actuales. Prueba activar más mercados o desmarcar un filtro de blindaje.")
+    st.warning("No quedaron picks con los filtros actuales.")
     st.stop()
 
-# --- SECCIÓN 1: PARLAY AUTOMÁTICO ---
-titulo_parlay = f"Parlay IA · {partido_sel}" if es_un_solo_partido else f"Parlay Recomendado por la IA ({num_patas} patas)"
+# --- SECCIÓN 1: PARLAY AUTOMÁTICO + COMPARACIÓN CON RESULTADO REAL ---
+titulo_parlay = (
+    f"Auditoría del Parlay IA · Semana {semana_sel}"
+    if (df_picks["Resultado"] != "⏳ Pendiente").any()
+    else f"Parlay Recomendado por la IA · Semana {semana_sel}"
+)
 st.subheader(titulo_parlay)
 
 parlay_ia = armar_parlay_automatico(df_picks, num_patas, evitar_mismo_juego, diversificar)
 
 prob_conjunta = 1.0
 cuota_parlay = 1.0
+cuota_parlay_efectiva = 1.0  # Anuladas/Push multiplican por 1.0
+ganadas_p, perdidas_p, anuladas_p, pendientes_p = 0, 0, 0, 0
 
 for idx, (_, r) in enumerate(parlay_ia.iterrows()):
     dec_default = float(r["Momio_Ref_Dec"])
-    c1, c2, c3, c4 = st.columns([3.6, 1.2, 1.5, 1.7])
+    c1, c2, c3, c4 = st.columns([3.4, 1.3, 1.5, 1.8])
+
+    res_pata = r["Resultado"]
+    dato_real = r["Dato_Real"]
 
     with c1:
         alerta_badge = f" · ⚠️ {r['Alerta']}" if r["Alerta"] != "OK" else ""
         st.markdown(f"**{idx + 1}. {r['Jugador']} — `{r['Mercado']}`: {r['Linea_Ratonera']}**")
         st.caption(
             f"{r['Partido']} · Salud: **{r['Salud']}** · Clima: **{r['Clima']}**{alerta_badge}  \n"
-            f"Proyección IA: {r['Mediana_IA']} · Referencia: {r['Hit_L6']}"
+            f"Proyección IA: {r['Mediana_IA']} · Referencia previa: {r['Hit_L6']}"
         )
     with c2:
         st.metric("Prob. IA", f"{r['Prob_IA_%']}%")
@@ -1126,46 +1179,116 @@ for idx, (_, r) in enumerate(parlay_ia.iterrows()):
         if formato_momio == "Decimal (x)":
             cuota_dec = st.number_input(
                 "Momio casa", min_value=1.01, max_value=25.0, value=dec_default,
-                step=0.01, format="%.2f", key=f"dec_{perfil_lineas}_{idx}_{r['Jugador']}_{r['Mercado']}"
+                step=0.01, format="%.2f", key=f"dec_w{semana_sel}_{perfil_lineas}_{idx}_{r['Jugador']}_{r['Mercado']}"
             )
         else:
             momio_us = st.number_input(
                 "Momio casa", value=int(dec_a_americano(dec_default)), step=10,
-                key=f"us_{perfil_lineas}_{idx}_{r['Jugador']}_{r['Mercado']}"
+                key=f"us_w{semana_sel}_{perfil_lineas}_{idx}_{r['Jugador']}_{r['Mercado']}"
             )
             cuota_dec = americano_a_dec(momio_us) or dec_default
     with c4:
         prob_ia = r["Prob_IA_%"] / 100.0
-        ev_ind = ((prob_ia * cuota_dec) - 1) * 100
-        estado = "VALOR (+EV)" if ev_ind >= 0 else "CARA"
-        st.metric("Ventaja", f"{ev_ind:+.1f}%", delta=estado, delta_color="normal" if ev_ind >= 0 else "inverse")
+        if res_pata.startswith("⏳"):
+            ev_ind = ((prob_ia * cuota_dec) - 1) * 100
+            st.metric("Ventaja (+EV)", f"{ev_ind:+.1f}%", delta=res_pata, delta_color="off")
+        else:
+            color = "normal" if "GANADA" in res_pata else ("inverse" if "PERDIDA" in res_pata else "off")
+            st.metric("Resultado Real", dato_real, delta=res_pata, delta_color=color)
 
     prob_conjunta *= prob_ia
     cuota_parlay *= cuota_dec
 
+    if "GANADA" in res_pata:
+        ganadas_p += 1
+        cuota_parlay_efectiva *= cuota_dec
+    elif "PERDIDA" in res_pata:
+        perdidas_p += 1
+    elif "DNP" in res_pata or "PUSH" in res_pata:
+        anuladas_p += 1
+    else:
+        pendientes_p += 1
+        cuota_parlay_efectiva *= cuota_dec
+
+# Resumen del Parlay (modo auditoría vs modo en vivo)
+st.divider()
 ev_total = ((prob_conjunta * cuota_parlay) - 1) * 100
 momio_parlay_us = dec_a_americano(cuota_parlay)
 cobro_estimado = monto_apuesta * cuota_parlay
 
-st.divider()
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("Momio Parlay", f"{cuota_parlay:.2f}x", delta=f"US {momio_parlay_us:+d}", delta_color="off")
 m2.metric("Prob. Real Acierto", f"{prob_conjunta * 100:.1f}%")
-m3.metric("Cobro Estimado", f"${cobro_estimado:,.2f} MXN", delta=f"Ganancia: +${cobro_estimado - monto_apuesta:,.2f}", delta_color="off")
-umbral_jugar = 0.28 if perfil_lineas.startswith("Normal") else 0.42
-m4.metric("Veredicto IA", "JUGAR" if (prob_conjunta >= umbral_jugar and ev_total >= -3.0) else "REVISAR MOMIOS", delta=f"EV: {ev_total:+.1f}%")
 
-# --- SECCIÓN 2: EXPLORADOR POR MERCADO ---
+if perdidas_p > 0:
+    m3.metric("Balance Simulado", f"-${monto_apuesta:,.2f} MXN", delta=f"Patas: {ganadas_p}/{len(parlay_ia)} ganadas", delta_color="inverse")
+    m4.metric("Estado del Ticket", "❌ PERDIDO", delta=f"{perdidas_p} fallada(s)", delta_color="inverse")
+elif pendientes_p == 0 and ganadas_p > 0:
+    cobro_real = monto_apuesta * cuota_parlay_efectiva
+    ganancia_real = cobro_real - monto_apuesta
+    nota_void = f" ({anuladas_p} anulada)" if anuladas_p > 0 else ""
+    m3.metric("Cobro Real Simulado", f"${cobro_real:,.2f} MXN", delta=f"+${ganancia_real:,.2f} MXN{nota_void}", delta_color="normal")
+    m4.metric("Estado del Ticket", "✅ PARLAY GANADO", delta=f"{ganadas_p}/{len(parlay_ia) - anuladas_p} acertadas", delta_color="normal")
+else:
+    m3.metric("Cobro Estimado", f"${cobro_estimado:,.2f} MXN", delta=f"Ganancia: +${cobro_estimado - monto_apuesta:,.2f}", delta_color="off")
+    if ganadas_p > 0:
+        m4.metric("Estado del Ticket", "⏳ VIVO", delta=f"{ganadas_p} ganada(s), {pendientes_p} pendiente(s)", delta_color="off")
+    else:
+        umbral_jugar = 0.28 if perfil_lineas.startswith("Normal") else 0.42
+        m4.metric("Veredicto IA", "JUGAR" if (prob_conjunta >= umbral_jugar and ev_total >= -3.0) else "REVISAR MOMIOS", delta=f"EV: {ev_total:+.1f}%")
+
+# --- SECCIÓN 2: AUDITORÍA GLOBAL DE LA IA EN ESTA SEMANA ---
+df_calificados = df_picks[df_picks["Resultado"].isin(["✅ GANADA", "❌ PERDIDA"])].copy()
+if not df_calificados.empty:
+    st.divider()
+    st.subheader(f"Efectividad Real de la IA · Semana {semana_sel}")
+
+    df_calificados["_ok"] = (df_calificados["Resultado"] == "✅ GANADA").astype(int)
+    aciertos_tot = int(df_calificados["_ok"].sum())
+    total_eval = len(df_calificados)
+    pct_real = (aciertos_tot / total_eval) * 100
+    pct_esp = df_calificados["Prob_IA_%"].mean()
+
+    k1, k2, k3 = st.columns(3)
+    k1.metric("Picks Evaluados", f"{aciertos_tot} / {total_eval}")
+    k2.metric("Acierto Real de la IA", f"{pct_real:.1f}%", delta=f"{pct_real - pct_esp:+.1f}% vs esperado")
+    k3.metric("Probabilidad Prom. Esperada", f"{pct_esp:.1f}%")
+
+    resumen_mercados = df_calificados.groupby("Mercado", as_index=False).agg(
+        Ganados=("_ok", "sum"),
+        Evaluados=("_ok", "count"),
+        Prob_Esperada=("Prob_IA_%", "mean"),
+    )
+    resumen_mercados["Acierto_Real_%"] = (resumen_mercados["Ganados"] / resumen_mercados["Evaluados"] * 100).round(1)
+    resumen_mercados["Prob_Esperada"] = resumen_mercados["Prob_Esperada"].round(1)
+    resumen_mercados = resumen_mercados.sort_values("Acierto_Real_%", ascending=False)
+    st.dataframe(resumen_mercados, use_container_width=True, hide_index=True)
+
+# --- SECCIÓN 3: MARCADORES OFICIALES DE LA SEMANA ---
 st.divider()
-st.subheader(f"Explorar todos los picks por mercado ({len(df_picks)})")
+with st.expander(f"Ver marcadores de todos los partidos de la Semana {semana_sel}", expanded=es_semana_pasada):
+    marcadores = []
+    for _, r in s_obj.iterrows():
+        jugado = pd.notna(r["home_score"]) and pd.notna(r["away_score"])
+        marcadores.append({
+            "Fecha": r["gameday_str"],
+            "Visitante": r["away_team"],
+            "Marcador": f"{int(r['away_score'])} - {int(r['home_score'])}" if jugado else "Por jugar",
+            "Local": r["home_team"],
+            "Spread Vegas": f"{r['home_team']} {-r['spread_line']:+.1f}" if r["spread_line"] != 0 else "PK",
+            "Total Vegas": r["total_line"],
+        })
+    st.dataframe(pd.DataFrame(marcadores), use_container_width=True, hide_index=True)
 
+# --- SECCIÓN 4: EXPLORADOR DETALLADO DE TODOS LOS PICKS ---
+st.subheader(f"Todos los picks y comparación real ({len(df_picks)})")
 tab_todos, tab_partido, tab_qb, tab_wr, tab_rb = st.tabs([
     "Top General", "Partido (ML / Spread / FG)", "QB (Pase / Comp / TD)", "WR/TE (Yds / Rec)", "RB (Carrera / Acarreos)"
 ])
 
 cols_ver = [
     "Mercado", "Jugador", "Partido", "Linea_Ratonera", "Mediana_IA",
-    "Prob_IA_%", "Hit_L6", "Momio_Ref_Dec", "Salud", "Clima", "Alerta"
+    "Prob_IA_%", "Dato_Real", "Resultado", "Momio_Ref_Dec", "Alerta"
 ]
 
 with tab_todos:
@@ -1179,10 +1302,8 @@ with tab_wr:
 with tab_rb:
     st.dataframe(df_picks[df_picks["Mercado"].isin(["RB Yardas de Carrera", "RB Acarreos"])][cols_ver], use_container_width=True, hide_index=True)
 
-with st.expander(f"Descartados automáticamente por lesión o clima ({len(df_vetados)})"):
-    if df_vetados.empty:
-        st.info("Ningún pick fue descartado por lesión o clima en este filtro.")
-    else:
+if not df_vetados.empty:
+    with st.expander(f"Descartados automáticamente por lesión o clima ({len(df_vetados)})"):
         st.dataframe(
             df_vetados[["Mercado", "Jugador", "Partido", "Linea_Ratonera", "Prob_IA_%", "Salud", "Clima", "Motivo_Veto"]],
             use_container_width=True, hide_index=True

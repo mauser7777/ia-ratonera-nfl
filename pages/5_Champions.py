@@ -200,7 +200,7 @@ def obtener_partidos_ucl(fecha_str):
         hora_cst = iso_a_hora_cst(ev.get("date", ""))
 
         # Momios en vivo de ESPN (si están publicados)
-       odds_list = [x for x in (comp.get("odds") or []) if isinstance(x, dict)]
+        odds_list = [x for x in (comp.get("odds") or []) if isinstance(x, dict)]
         od = odds_list[0] if odds_list else {}
         h_od = od.get("homeTeamOdds") if isinstance(od.get("homeTeamOdds"), dict) else {}
         a_od = od.get("awayTeamOdds") if isinstance(od.get("awayTeamOdds"), dict) else {}

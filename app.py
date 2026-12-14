@@ -196,6 +196,15 @@ MERCADOS_PROPS_FG = [
 ]
 MERCADOS_EQUIPO = ["Money Line", "Spread", "Total Puntos"]
 
+GRUPO_LABEL = {
+    "QB": "QB",
+    "REC": "WR/TE",
+    "RB": "RB",
+    "FG": "Goles de Campo",
+    "EQ": "Equipo",
+    "TOT": "Total",
+}
+
 
 def norm_team(abbr):
     a = str(abbr or "").upper().strip()
@@ -259,6 +268,12 @@ def kelly_pct_bank(prob_pct, cuota_dec):
 
 def fmt_signed(val):
     return "PK" if val == 0 else f"{val:+.1f}"
+
+
+def resumen_grupos(legs):
+    orden = ["QB", "REC", "RB", "FG", "EQ", "TOT"]
+    presentes = [GRUPO_LABEL[g] for g in orden if any(l.get("grupo") == g for l in legs)]
+    return " + ".join(presentes) if presentes else "Props NFL"
 
 
 # --- 1. DATOS BASE, MOMIOS ESPN EN VIVO, LESIONADOS Y CLIMA ---
@@ -428,8 +443,8 @@ def obtener_clima_nfl(partidos_clave):
     return clima
 
 
-# --- 2. MODELO NFL POR SEMANA (7 PROPS DE JUGADORES + GOLES DE CAMPO + PARTIDOS + L10) ---
-@st.cache_data(ttl=7200, show_spinner="Entrenando IA NFL (QB, WR/TE, RB, Goles de Campo y Partidos)...")
+# --- 2. MODELO NFL POR SEMANA (7 PROPS DE JUGADORES + PATEADORES REALES + PARTIDOS + L10) ---
+@st.cache_data(ttl=7200, show_spinner="Entrenando IA NFL (QB, WR/TE, RB, Pateadores y Partidos)...")
 def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
     temp_act, stats, sched = cargar_datos_nfl()
     s = sched.copy()
@@ -449,7 +464,7 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
 
     espn_odds = obtener_momios_espn_nfl() if usar_espn_vivo else {}
 
-    # Historial estrictamente ANTERIOR a (temp_act, semana_obj) -> cero fuga de datos
+    # Historial estrictamente ANTERIOR a (temp_act, semana_obj)
     s_prev = s[((s["season"] < temp_act) | (s["week"] < semana_obj)) & s["home_score"].notna() & s["away_score"].notna()].copy()
     eq_h = pd.DataFrame({
         "season": s_prev["season"], "week": s_prev["week"], "team": s_prev["home_team"],
@@ -464,17 +479,56 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
     eq_logs = pd.concat([eq_h, eq_a], ignore_index=True).sort_values(["team", "season", "week"])
     eq_logs["diff"] = eq_logs["pf"] - eq_logs["pa"]
 
-    tiene_fg = "fg_made" in stats.columns
     stats_prev = stats[(stats["season"] < temp_act) | (stats["week"] < semana_obj)].copy()
+    name_col = "player_display_name" if "player_display_name" in stats_prev.columns else "player_name"
+
+    # --- ESTADÍSTICAS REALES DE PATEADORES (EFECTIVIDAD FG% E INTENTOS/JUEGO) ---
+    tiene_fg = "fg_made" in stats_prev.columns
+    tiene_fg_att = "fg_att" in stats_prev.columns
+    kicker_map = {}
+
     if tiene_fg:
-        fg_t = stats_prev.groupby(["season", "week", "team"], as_index=False)["fg_made"].sum()
+        stats_prev["fg_made_c"] = stats_prev["fg_made"].fillna(0.0)
+        if tiene_fg_att:
+            stats_prev["fg_att_c"] = stats_prev["fg_att"].fillna(0.0)
+        elif "fg_missed" in stats_prev.columns:
+            stats_prev["fg_att_c"] = stats_prev["fg_made_c"] + stats_prev["fg_missed"].fillna(0.0)
+        else:
+            stats_prev["fg_att_c"] = stats_prev["fg_made_c"] / 0.84
+
+        fg_t = stats_prev.groupby(["season", "week", "team"], as_index=False).agg(
+            fg_made=("fg_made_c", "sum"),
+            fg_att=("fg_att_c", "sum"),
+        )
         eq_logs = eq_logs.merge(fg_t, on=["season", "week", "team"], how="left")
         eq_logs["fg_made"] = eq_logs["fg_made"].fillna(0.0)
-        fg_opp = fg_t.rename(columns={"team": "opp", "fg_made": "fg_allowed"})
+        eq_logs["fg_att"] = eq_logs["fg_att"].fillna(0.0)
+
+        fg_opp = fg_t[["season", "week", "team", "fg_made"]].rename(columns={"team": "opp", "fg_made": "fg_allowed"})
         eq_logs = eq_logs.merge(fg_opp, on=["season", "week", "opp"], how="left")
         eq_logs["fg_allowed"] = eq_logs["fg_allowed"].fillna(0.0)
+
+        # Nombre del pateador titular más reciente por equipo
+        k_rows = stats_prev[stats_prev["fg_att_c"] > 0].sort_values(["team", "season", "week"])
+        k_names = k_rows.groupby("team")[name_col].last().to_dict() if not k_rows.empty else {}
+
+        for eq, grp in eq_logs.groupby("team"):
+            u10 = grp.tail(10)
+            u6 = grp.tail(6)
+            m10 = float(u10["fg_made"].sum())
+            a10 = float(u10["fg_att"].sum())
+            pct_real = (m10 / a10) if a10 >= 5.0 else 0.82
+            kicker_map[eq] = {
+                "nombre": k_names.get(eq, f"K {eq}"),
+                "pct": float(np.clip(pct_real, 0.50, 1.0)),
+                "made_10": int(round(m10)),
+                "att_10": int(round(a10)),
+                "att_pg": float(u6["fg_att"].mean()),
+                "made_pg": float(u6["fg_made"].mean()),
+            }
     else:
         eq_logs["fg_made"] = 1.65
+        eq_logs["fg_att"] = 1.95
         eq_logs["fg_allowed"] = 1.65
 
     # L10 real por equipo para la Libreta
@@ -582,8 +636,6 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
     equipos_con_box = set(stats_sem_real["team"].unique()) if not stats_sem_real.empty else set()
     fg_real_eq = stats_sem_real.groupby("team")["fg_made"].sum().to_dict() if (not stats_sem_real.empty and tiene_fg) else {}
 
-    name_col = "player_display_name" if "player_display_name" in stats_prev.columns else "player_name"
-
     cfgs_props = [
         dict(nombre="QB Yardas Pase", grupo="QB", pos=["QB"], target="passing_yards", vol="attempts", min_vol=20,
              min_n=195.5, min_r=175.0, paso_n=10, paso_r=25, sig=28.0, count=False, aereo=True),
@@ -640,7 +692,6 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
             m_low = lgb.LGBMRegressor(objective="quantile", alpha=alpha_q, **p_lgb).fit(tr_p[f_p], tr_p[tc])
             m_med = lgb.LGBMRegressor(objective="quantile", alpha=0.50, **p_lgb).fit(tr_p[f_p], tr_p[tc])
 
-        # Ventana de 4 semanas para no perder jugadores que acaban de salir de Bye Week
         act_ids = df[(df["season"] == temp_act) & (df["week"] >= max(1, semana_obj - 4))]["player_id"].unique()
         rows_p = []
         for pid, grp in df[df["player_id"].isin(act_ids)].groupby("player_id"):
@@ -691,12 +742,9 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
             hits = sum(v >= ln for v in r["vals"])
             tot_g = len(r["vals"])
             hr = hits / max(1, tot_g)
-
-            # Guardar candidatos sólidos (umbral base flexible para que NINGÚN juego se quede sin SGP)
             if p_pct < 55.0 or hr < 0.45:
                 continue
 
-            # Evaluación real si ya se jugó la semana
             est_r, val_r = None, None
             if r["team"] in equipos_con_box:
                 st_r = real_pid_map.get(r["pid"])
@@ -721,21 +769,23 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
                 "cuota_est": momio_realista_casa(p_pct, "alt" if es_alta_prob else "prop"),
                 "aereo": cfg["aereo"],
                 "score": round(score, 1),
+                "apto_parlay": True,
                 "est_real": est_r,
                 "val_real": val_r,
             })
 
-    return temp_act, s_obj, l10_map, partidos_clave, props_por_equipo, sig_m, sig_t, espn_odds, fg_real_eq, equipos_con_box
+    return temp_act, s_obj, l10_map, partidos_clave, props_por_equipo, kicker_map, sig_m, sig_t, espn_odds, fg_real_eq, equipos_con_box
 
 
-# --- 3. ARMADORES INTELIGENTES (COMBINADO NFL + SGP DEL PARTIDO) ---
+# --- 3. ARMADORES INTELIGENTES (SIN FORZAR GOLES DE CAMPO) ---
 def armar_sgp_partido(candidatos_juego, num_patas, mercados_permitidos):
     """
-    Arma el Same-Game Parlay de UN partido concreto priorizando diversidad real:
-    QB (pase/completos/TD) + WR/TE (recepciones/yds) + RB (carrera/acarreos) + Goles de Campo.
-    Nunca repite el mismo jugador ni mezcla ML y Spread del mismo juego.
+    Arma el Same-Game Parlay del partido:
+    - Solo permite Goles de Campo si pasó el filtro estricto (apto_parlay=True)
+      Y su puntaje compite realmente con los mejores props ofensivos (no tiene pase gratis).
+    - Prioriza variedad ofensiva (QB + WR/TE + RB) sin repetir el mismo jugador.
     """
-    pool = [c for c in candidatos_juego if c["mercado"] in mercados_permitidos]
+    pool = [c for c in candidatos_juego if c["mercado"] in mercados_permitidos and c.get("apto_parlay", True)]
     if not pool:
         return []
     pool.sort(key=lambda x: x["score"], reverse=True)
@@ -746,11 +796,11 @@ def armar_sgp_partido(candidatos_juego, num_patas, mercados_permitidos):
     grupos_usados = set()
     tiene_ml_sp = False
 
-    # Pasada 1: 1 de cada grupo distinto (QB, REC, RB, FG, EQUIPO) -> máxima variedad
-    # Pasada 2: 1 de cada mercado distinto (ej. QB + 2 WR/TE distintos + RB + FG)
-    # Pasada 3: rellena con jugadores distintos si faltan patas
+    # Pasada 1: 1 de cada grupo ofensivo clave (QB, REC, RB); FG solo entra aquí si está en el Top num_patas por mérito puro
+    # Pasada 2: rellena con mercados distintos (ej. 2do WR/TE o 2do RB, o FG si le gana por score)
+    # Pasada 3: rellena con jugadores distintos si aún faltan patas
     for pasada in (1, 2, 3):
-        for c in pool:
+        for idx_p, c in enumerate(pool):
             if len(elegidas) >= num_patas:
                 break
             if c in elegidas:
@@ -762,10 +812,21 @@ def armar_sgp_partido(candidatos_juego, num_patas, mercados_permitidos):
                 continue
             if c["mercado"] == "Goles de Campo" and "Goles de Campo" in mercados_usados:
                 continue
-            if pasada == 1 and c["grupo"] in grupos_usados:
-                continue
-            if pasada == 2 and c["mercado"] in mercados_usados:
-                continue
+
+            if pasada == 1:
+                if c["grupo"] in ("QB", "REC", "RB"):
+                    if c["grupo"] in grupos_usados:
+                        continue
+                elif c["grupo"] == "FG":
+                    # Solo entra en Pasada 1 si por score real ya es de los mejores del partido
+                    if idx_p >= num_patas or "FG" in grupos_usados:
+                        continue
+                else:
+                    if c["grupo"] in grupos_usados:
+                        continue
+            elif pasada == 2:
+                if c["mercado"] in mercados_usados:
+                    continue
 
             elegidas.append(c)
             if jug_id:
@@ -780,10 +841,10 @@ def armar_sgp_partido(candidatos_juego, num_patas, mercados_permitidos):
 
 def armar_parlay_combinado_nfl(bolsa_global, num_patas, mercados_permitidos):
     """
-    Arma el Parlay Combinado de puro NFL (1 pata por partido distinto),
-    variando entre los mercados elegidos (QB, WR/TE, RB, Goles de Campo, etc.).
+    Arma el Parlay Combinado de puro NFL (1 pata por partido distinto).
+    Goles de Campo solo compite cuando pasó el filtro estricto de pateadores y probabilidad.
     """
-    pool = [c for c in bolsa_global if c["mercado"] in mercados_permitidos]
+    pool = [c for c in bolsa_global if c["mercado"] in mercados_permitidos and c.get("apto_parlay", True)]
     if not pool:
         return []
     pool.sort(key=lambda x: x["score"], reverse=True)
@@ -985,8 +1046,9 @@ with st.sidebar:
     st.header("Armado de Parlays")
     enfoque_parlay = st.radio(
         "Mercados para armar Parlays",
-        ["Puros Props + Goles de Campo (Sin ML/Spread)", "Mixto (Props + FG + ML/Spread/Total)"],
+        ["Puros Props + FG Élite (Sin ML/Spread)", "Mixto (Props + FG Élite + ML/Spread/Total)"],
         index=0,
+        help="Goles de Campo solo se sugiere en parlays cuando los pateadores tienen números élite y la probabilidad es muy alta."
     )
     default_merc = MERCADOS_PROPS_FG if enfoque_parlay.startswith("Puros") else (MERCADOS_PROPS_FG + MERCADOS_EQUIPO)
     mercados_activos = st.multiselect(
@@ -1022,13 +1084,13 @@ with st.sidebar:
     else:
         st.caption("Usa `＋`, `Pasar Parlay Combinado` o `Pasar SGP` para armar tu ticket.")
 
-temp_act, s_obj, l10_map, partidos_clave, props_por_eq, sig_m, sig_t, espn_odds, fg_real_eq, equipos_con_box = generar_modelo_nfl_semana(
+temp_act, s_obj, l10_map, partidos_clave, props_por_eq, kicker_map, sig_m, sig_t, espn_odds, fg_real_eq, equipos_con_box = generar_modelo_nfl_semana(
     semana_sel, es_alta_prob, usar_espn_vivo=(not es_pasada)
 )
 clima_map = obtener_clima_nfl(partidos_clave) if not es_pasada else {}
 inj_por_eq, inj_por_nom = obtener_lesionados_nfl() if not es_pasada else ({}, {})
 
-# --- PROCESAR CADA PARTIDO Y ARMAR BOLSA DE CANDIDATOS (PROPS + FG + EQUIPO) ---
+# --- PROCESAR CADA PARTIDO Y ARMAR BOLSA DE CANDIDATOS ---
 partidos_analizados = []
 bolsa_combinado_nfl = []
 
@@ -1069,68 +1131,89 @@ for _, r in s_obj.iterrows():
     c_ov = clamp_cuota(eo.get("over_odds") or 1.91)
     c_un = clamp_cuota(eo.get("under_odds") or 1.91)
 
-    # --- GOLES DE CAMPO TOTALES DEL PARTIDO ---
-    mu_fg = float(np.clip(0.55 * (r["h_fg"] + r["a_fg"]) + 0.45 * (r["h_fg_alw"] + r["a_fg_alw"]), 2.1, 4.8))
+    # --- GOLES DE CAMPO: EVALUACIÓN REAL DE PATEADORES (SOLO ENTRA A PARLAY SI ES ÉLITE) ---
+    kh = kicker_map.get(ht, {"nombre": f"K {ht}", "pct": 0.82, "made_10": 15, "att_10": 18, "att_pg": 1.8, "made_pg": 1.5})
+    ka = kicker_map.get(at, {"nombre": f"K {at}", "pct": 0.82, "made_10": 15, "att_10": 18, "att_pg": 1.8, "made_pg": 1.5})
+
+    prom_acc = (kh["pct"] + ka["pct"]) / 2.0
+    min_acc = min(kh["pct"], ka["pct"])
+    att_comb = kh["att_pg"] + ka["att_pg"]
+
+    # Proyección ajustada por efectividad real de los pateadores + defensas rivales + clima
+    mu_fg_base = 0.50 * (kh["att_pg"] * kh["pct"] + ka["att_pg"] * ka["pct"]) + 0.50 * (r["h_fg_alw"] + r["a_fg_alw"])
+    mu_fg = float(np.clip(mu_fg_base, 1.9, 4.9))
     if cl["estado"] == "MALO":
-        mu_fg *= 0.84
+        mu_fg *= 0.82
     elif r["es_domo"] == 1:
-        mu_fg *= 1.05
+        mu_fg *= 1.06
 
     fg_tot_real = (int(fg_real_eq.get(ht, 0) + fg_real_eq.get(at, 0))) if (ht in equipos_con_box and at in equipos_con_box) else None
+    pateadores_txt = (
+        f"{kh['nombre']} ({kh['pct']*100:.0f}% · {kh['att_pg']:.1f} int/j) vs "
+        f"{ka['nombre']} ({ka['pct']*100:.0f}% · {ka['att_pg']:.1f} int/j)"
+    )
 
     if es_alta_prob:
         p_o25 = round(float(np.clip((1.0 - poisson.cdf(2, mu=mu_fg)) * 100.0, 6.0, 90.0)), 1)
         p_u45 = round(float(np.clip(poisson.cdf(4, mu=mu_fg) * 100.0, 6.0, 90.0)), 1)
-        if cl["estado"] == "MALO" or p_u45 >= p_o25:
-            fg_pick = {
-                "mercado": "Goles de Campo", "grupo": "FG", "jugador": "",
-                "gkey": gkey, "partido": partido_lbl,
-                "label": f"Total Goles de Campo ({at} @ {ht}) · Under 4.5 FG",
-                "sub": f"Proy IA: {mu_fg:.2f} FG · Clima: {cl['texto']}",
-                "prob": p_u45, "cuota_est": momio_realista_casa(p_u45, "alt"),
-                "score": round(p_u45 + (3.0 if cl["estado"] == "MALO" else 1.5), 1),
-                "eval_key": "fg_under", "eval_val": 4.5,
-            }
+        if cl["estado"] == "MALO" or (p_u45 > p_o25 + 3.0):
+            fg_dir, fg_ln, fg_prob, fg_evk = "Under", 4.5, p_u45, "fg_under"
         else:
-            fg_pick = {
-                "mercado": "Goles de Campo", "grupo": "FG", "jugador": "",
-                "gkey": gkey, "partido": partido_lbl,
-                "label": f"Total Goles de Campo ({at} @ {ht}) · Over 2.5 FG",
-                "sub": f"Proy IA: {mu_fg:.2f} FG · Clima: {cl['texto']}",
-                "prob": p_o25, "cuota_est": momio_realista_casa(p_o25, "alt"),
-                "score": round(p_o25 + (3.0 if r["es_domo"] == 1 else 1.0), 1),
-                "eval_key": "fg_over", "eval_val": 2.5,
-            }
+            fg_dir, fg_ln, fg_prob, fg_evk = "Over", 2.5, p_o25, "fg_over"
     else:
         ln_fg = 3.5 if mu_fg >= 3.15 else 2.5
         p_ov_fg = round(float(np.clip((1.0 - poisson.cdf(int(np.floor(ln_fg)), mu=mu_fg)) * 100.0, 6.0, 90.0)), 1)
         p_un_fg = round(100.0 - p_ov_fg, 1)
         if cl["estado"] != "MALO" and p_ov_fg >= p_un_fg:
-            fg_pick = {
-                "mercado": "Goles de Campo", "grupo": "FG", "jugador": "",
-                "gkey": gkey, "partido": partido_lbl,
-                "label": f"Total Goles de Campo ({at} @ {ht}) · Over {ln_fg} FG",
-                "sub": f"Proy IA: {mu_fg:.2f} FG · Clima: {cl['texto']}",
-                "prob": p_ov_fg, "cuota_est": momio_realista_casa(p_ov_fg, "prop"),
-                "score": round(p_ov_fg + (2.5 if r["es_domo"] == 1 else 0.5), 1),
-                "eval_key": "fg_over", "eval_val": ln_fg,
-            }
+            fg_dir, fg_ln, fg_prob, fg_evk = "Over", ln_fg, p_ov_fg, "fg_over"
         else:
-            fg_pick = {
-                "mercado": "Goles de Campo", "grupo": "FG", "jugador": "",
-                "gkey": gkey, "partido": partido_lbl,
-                "label": f"Total Goles de Campo ({at} @ {ht}) · Under {ln_fg} FG",
-                "sub": f"Proy IA: {mu_fg:.2f} FG · Clima: {cl['texto']}",
-                "prob": p_un_fg, "cuota_est": momio_realista_casa(p_un_fg, "prop"),
-                "score": round(p_un_fg + (2.5 if cl["estado"] == "MALO" else 0.5), 1),
-                "eval_key": "fg_under", "eval_val": ln_fg,
-            }
+            fg_dir, fg_ln, fg_prob, fg_evk = "Under", ln_fg, p_un_fg, "fg_under"
 
+    # Candado estricto: FG solo es apto para entrar a parlays si realmente es un spot élite
+    if fg_dir == "Over":
+        min_p_req = 76.0 if es_alta_prob else 66.0
+        motivos_no = []
+        if fg_prob < min_p_req:
+            motivos_no.append(f"prob. {fg_prob:.1f}% < {min_p_req:.0f}%")
+        if prom_acc < 0.83 or min_acc < 0.76:
+            motivos_no.append(f"efectividad pateadores {prom_acc*100:.0f}% (mín {min_acc*100:.0f}%)")
+        if att_comb < 3.6:
+            motivos_no.append(f"volumen bajo ({att_comb:.1f} int/j combinados)")
+        if cl["estado"] == "MALO":
+            motivos_no.append("mal clima para patadas")
+        fg_apto = (len(motivos_no) == 0)
+        fg_razon = (
+            f"Élite: pateadores {prom_acc*100:.0f}% + {att_comb:.1f} int/j"
+            if fg_apto else ("No entra automático al parlay: " + ", ".join(motivos_no))
+        )
+        fg_score = round(fg_prob + (prom_acc * 10.0) + (2.5 if r["es_domo"] == 1 else 0.0) - 2.0, 1)
+    else:
+        min_p_req = 78.0 if es_alta_prob else 68.0
+        buen_under = (cl["estado"] == "MALO") or (att_comb <= 3.1) or (prom_acc <= 0.77)
+        fg_apto = (fg_prob >= min_p_req) and buen_under
+        fg_razon = (
+            "Élite Under: clima adverso / bajo volumen de patadas"
+            if fg_apto else f"No entra automático al parlay (prob. {fg_prob:.1f}% · {att_comb:.1f} int/j · pateadores {prom_acc*100:.0f}%)"
+        )
+        fg_score = round(fg_prob + (5.0 if cl["estado"] == "MALO" else 2.0), 1)
+
+    fg_pick = {
+        "mercado": "Goles de Campo", "grupo": "FG", "jugador": "",
+        "gkey": gkey, "partido": partido_lbl,
+        "label": f"Total Goles de Campo ({at} @ {ht}) · {fg_dir} {fg_ln} FG",
+        "sub": f"Proy IA: {mu_fg:.2f} FG · {pateadores_txt}",
+        "prob": fg_prob,
+        "cuota_est": momio_realista_casa(fg_prob, "alt" if es_alta_prob else "prop"),
+        "score": fg_score,
+        "apto_parlay": fg_apto,
+        "razon_fg": fg_razon,
+        "eval_key": fg_evk, "eval_val": fg_ln,
+    }
     er_fg, vr_fg = evaluar_pick_equipo_nfl(fg_pick, r, fg_tot_real)
     fg_pick["est_real"] = er_fg
     fg_pick["val_real_txt"] = f" ({vr_fg})" if (er_fg and vr_fg) else ""
 
-    # --- PROPS DE JUGADORES DEL PARTIDO (FILTRADOS POR LESIONES Y CLIMA) ---
+    # --- PROPS DE JUGADORES DEL PARTIDO ---
     props_juego = []
     vetados_juego = []
     for pr in (props_por_eq.get(ht, []) + props_por_eq.get(at, [])):
@@ -1160,31 +1243,30 @@ for _, r in s_obj.iterrows():
     mercados_equipo_juego = [
         {"mercado": "Money Line", "grupo": "EQ", "jugador": "", "gkey": gkey, "partido": partido_lbl,
          "label": f"{ht} gana (ML)", "sub": f"Proy: {ht} {exp_h:.1f}-{exp_a:.1f} {at}",
-         "prob": p_ml_h, "cuota_est": c_ml_h, "score": p_ml_h - 4.0, "eval_key": "ml_h", "eval_val": 0.0},
+         "prob": p_ml_h, "cuota_est": c_ml_h, "score": p_ml_h - 4.0, "apto_parlay": True, "eval_key": "ml_h", "eval_val": 0.0},
         {"mercado": "Money Line", "grupo": "EQ", "jugador": "", "gkey": gkey, "partido": partido_lbl,
          "label": f"{at} gana (ML)", "sub": f"Proy: {ht} {exp_h:.1f}-{exp_a:.1f} {at}",
-         "prob": p_ml_a, "cuota_est": c_ml_a, "score": p_ml_a - 4.0, "eval_key": "ml_a", "eval_val": 0.0},
+         "prob": p_ml_a, "cuota_est": c_ml_a, "score": p_ml_a - 4.0, "apto_parlay": True, "eval_key": "ml_a", "eval_val": 0.0},
         {"mercado": "Spread", "grupo": "EQ", "jugador": "", "gkey": gkey, "partido": partido_lbl,
          "label": f"{fav_c} {-abs_sp:+.1f}", "sub": f"Margen IA: {fav_c} +{mu_fav:.1f}",
-         "prob": p_sp_fav, "cuota_est": c_sp_fav, "score": p_sp_fav - 5.0,
+         "prob": p_sp_fav, "cuota_est": c_sp_fav, "score": p_sp_fav - 5.0, "apto_parlay": True,
          "eval_key": "sp_h" if fav_es_h else "sp_a", "eval_val": -abs_sp},
         {"mercado": "Spread", "grupo": "EQ", "jugador": "", "gkey": gkey, "partido": partido_lbl,
          "label": f"{dog_c} {+abs_sp:+.1f}", "sub": f"Margen IA: {fav_c} +{mu_fav:.1f}",
-         "prob": p_sp_dog, "cuota_est": c_sp_dog, "score": p_sp_dog - 5.0,
+         "prob": p_sp_dog, "cuota_est": c_sp_dog, "score": p_sp_dog - 5.0, "apto_parlay": True,
          "eval_key": "sp_a" if fav_es_h else "sp_h", "eval_val": +abs_sp},
         {"mercado": "Total Puntos", "grupo": "TOT", "jugador": "", "gkey": gkey, "partido": partido_lbl,
          "label": f"Over {tot_ref:.1f} pts", "sub": f"Total IA: {tot_fin:.1f} pts",
-         "prob": p_ov, "cuota_est": c_ov, "score": p_ov - 5.0, "eval_key": "over_tot", "eval_val": tot_ref},
+         "prob": p_ov, "cuota_est": c_ov, "score": p_ov - 5.0, "apto_parlay": True, "eval_key": "over_tot", "eval_val": tot_ref},
         {"mercado": "Total Puntos", "grupo": "TOT", "jugador": "", "gkey": gkey, "partido": partido_lbl,
          "label": f"Under {tot_ref:.1f} pts", "sub": f"Total IA: {tot_fin:.1f} pts",
-         "prob": p_un, "cuota_est": c_un, "score": p_un - 5.0, "eval_key": "under_tot", "eval_val": tot_ref},
+         "prob": p_un, "cuota_est": c_un, "score": p_un - 5.0, "apto_parlay": True, "eval_key": "under_tot", "eval_val": tot_ref},
     ]
     for me in mercados_equipo_juego:
         er_e, _ = evaluar_pick_equipo_nfl(me, r, fg_tot_real)
         me["est_real"] = er_e
         me["val_real_txt"] = ""
 
-    # Bolsa completa de candidatos de ESTE partido para armar su Same-Game Parlay (SGP)
     candidatos_este_juego = props_juego + [fg_pick] + mercados_equipo_juego
     sgp_este_juego = armar_sgp_partido(candidatos_este_juego, patas_sgp, mercados_activos)
 
@@ -1211,11 +1293,9 @@ for _, r in s_obj.iterrows():
         "logs_h": logs_h, "logs_a": logs_a, "patrones": patrones,
     })
 
-    # Alimentar bolsa del Parlay Combinado de puro NFL (solo juegos pendientes en semana activa, o todos en auditoría)
     if es_pasada or (not terminado):
         bolsa_combinado_nfl.extend(candidatos_este_juego)
 
-# Si en semana activa ya terminaron todos los partidos (ej. martes antes de cargar la siguiente), mostrar todos para auditar
 if not bolsa_combinado_nfl and partidos_analizados:
     for p_item in partidos_analizados:
         bolsa_combinado_nfl.extend(p_item["props"] + [p_item["fg_pick"]] + p_item["mercados_equipo"])
@@ -1234,11 +1314,12 @@ if not mercados_activos:
 parlay_combo = armar_parlay_combinado_nfl(bolsa_combinado_nfl, patas_combinado, mercados_activos)
 
 if parlay_combo:
+    grupos_combo_txt = resumen_grupos(parlay_combo)
     st.markdown(
         f"<div class='parlay-banner'>"
         f"<div class='parlay-tag'>{'AUDITORÍA · PARLAY COMBINADO NFL' if es_pasada else '1. PARLAY COMBINADO DE PURO NFL (PARTIDOS DISTINTOS)'}</div>"
-        f"<div class='parlay-title'>Combinado IA de {len(parlay_combo)} Patas · Props de Jugadores + Goles de Campo</div>"
-        f"<div style='font-size:12px;color:#b8d4c2;'>1 jugada por partido distinto · Variedad entre QB, WR/TE, RB y Goles de Campo · Ajusta la cuota de Draftea/Caliente en cada cajita.</div>"
+        f"<div class='parlay-title'>Combinado IA de {len(parlay_combo)} Patas · {grupos_combo_txt}</div>"
+        f"<div style='font-size:12px;color:#b8d4c2;'>1 jugada por partido distinto · Goles de Campo solo entra si los pateadores y la probabilidad son élite.</div>"
         f"</div>",
         unsafe_allow_html=True,
     )
@@ -1354,7 +1435,6 @@ if vista.startswith("🎯"):
         unsafe_allow_html=True,
     )
 
-    # Chips de clima y lesionados arriba para contexto inmediato
     chips = f"<span class='chip-blue'>Clima: {P['clima']['texto']}</span>"
     chips += f"<span class='chip-green'>Fuente: {rj['fuente_odds']}</span>"
     for inj in P["inj_h"][:6]:
@@ -1363,13 +1443,14 @@ if vista.startswith("🎯"):
         chips += f"<span class='chip-inj'>{at} · {inj['nombre']} ({inj['pos']}) {inj['estado']}</span>"
     st.markdown(f"<div class='chips-row'>{chips}</div>", unsafe_allow_html=True)
 
-    # --- BLOQUE ESTRELLA: PARLAY DE ESE MISMO PARTIDO (SGP PROPS + GOLES DE CAMPO) ---
+    # --- BLOQUE ESTRELLA: PARLAY DE ESE MISMO PARTIDO (SGP) ---
     sgp_legs = P["sgp"]
     if sgp_legs:
+        grupos_sgp_txt = resumen_grupos(sgp_legs)
         st.markdown(
             f"<div class='sgp-banner'>"
             f"<div class='sgp-tag'>PARLAY ARMADO DE ESTE MISMO PARTIDO · SAME-GAME PARLAY ({at} @ {ht})</div>"
-            f"<div class='sgp-title'>SGP de {len(sgp_legs)} Patas · QB + WR/TE + RB + Goles de Campo</div>"
+            f"<div class='sgp-title'>SGP de {len(sgp_legs)} Patas · {grupos_sgp_txt}</div>"
             f"<div style='font-size:12px;color:#bae6fd;'>Jugadores distintos del mismo partido sin contradicciones. Teclea abajo la cuota total que te dé Draftea/Caliente en Crea tu Apuesta.</div>"
             f"</div>",
             unsafe_allow_html=True,
@@ -1422,7 +1503,6 @@ if vista.startswith("🎯"):
             elif leg["est_real"] in ("⚪ DNP", "⚪ PUSH"):
                 sgp_void += 1
 
-        # Probabilidad conjunta SGP con leve ajuste realista por correlación positiva entre QB y sus receptores
         p_sgp_pct = round(float(np.clip(p_sgp * 100.0, 4.0, 90.0)), 1)
         cuota_sgp_est = momio_realista_casa(p_sgp_pct, "sgp")
 
@@ -1458,7 +1538,7 @@ if vista.startswith("🎯"):
     else:
         st.warning("No quedaron suficientes props con los mercados seleccionados para armar el SGP de este juego.")
 
-    # --- EXPLORADOR COMPLETO DE TODOS LOS PROPS + GOLES DE CAMPO + MERCADOS DE PARTIDO ---
+    # --- EXPLORADOR COMPLETO DE PROPS + GOLES DE CAMPO + MERCADOS DE EQUIPO ---
     st.divider()
 
     def render_barra_extra(item, idx_k):
@@ -1522,7 +1602,12 @@ if vista.startswith("🎯"):
             for ib, it in enumerate(rbs[:10]):
                 render_barra_extra(it, f"rb_{ib}_{it['jugador']}_{it['mercado']}")
         with tab_fg:
-            render_barra_extra(P["fg_pick"], "fg_main")
+            fg_it = P["fg_pick"]
+            if fg_it["apto_parlay"]:
+                st.success(f"Apto para Parlay IA · {fg_it['razon_fg']}")
+            else:
+                st.info(f"Solo consulta · {fg_it['razon_fg']}")
+            render_barra_extra(fg_it, "fg_main")
 
         if P["vetados"]:
             st.caption("Descartados automáticamente por lesión o clima: " + ", ".join(sorted(set(P["vetados"]))))

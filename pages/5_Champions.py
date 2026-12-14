@@ -2,6 +2,7 @@ import unicodedata
 import warnings
 warnings.filterwarnings("ignore")
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 import requests
 import streamlit as st
@@ -9,24 +10,168 @@ import pandas as pd
 import numpy as np
 from scipy.stats import poisson
 
-st.set_page_config(page_title="IA Champions League · Picks y Parlays", layout="wide")
+st.set_page_config(page_title="IA Champions · Parlay, Tarjeta y Libreta L10", layout="wide")
+
+# --- ESTILOS DARK + BARRAS VERDES + LIBRETA RAYADA ---
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Inter:wght@400;600;700;800&display=swap');
+
+.stApp { background-color: #121417; color: #e8eaed; font-family: 'Inter', sans-serif; }
+
+.parlay-banner {
+    background: linear-gradient(135deg, #16241d 0%, #1a1f28 100%);
+    border: 1px solid #2e6644;
+    border-radius: 16px;
+    padding: 16px 20px;
+    margin-bottom: 14px;
+}
+.parlay-tag { font-size: 11px; font-weight: 700; color: #86efac; letter-spacing: 1px; text-transform: uppercase; }
+.parlay-title { font-size: 21px; font-weight: 800; color: #ffffff; margin: 3px 0 4px 0; }
+
+.match-card {
+    background: #1a1d22;
+    border: 1px solid #2b3038;
+    border-radius: 16px;
+    padding: 18px 20px;
+    margin-bottom: 14px;
+}
+.match-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 1px solid #2a2f37;
+    padding-bottom: 12px;
+    margin-bottom: 6px;
+}
+.team-code { font-size: 24px; font-weight: 800; color: #ffffff; letter-spacing: 0.3px; line-height: 1.15; }
+.team-sub { font-size: 11px; color: #9aa0a6; text-transform: uppercase; letter-spacing: 1px; }
+.proj-pill { font-size: 13px; color: #9ee6b8; font-weight: 600; }
+
+.bar-wrap { padding: 4px 0 6px 0; }
+.bar-title { font-size: 14px; font-weight: 600; color: #f1f3f4; }
+.bar-fair { font-size: 11px; color: #9aa0a6; margin-left: 6px; }
+.bar-sub { font-size: 11px; color: #9aa0a6; margin-top: 2px; }
+.bar-track {
+    width: 100%;
+    height: 9px;
+    background: #272c33;
+    border-radius: 999px;
+    overflow: hidden;
+    margin-top: 5px;
+}
+.bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #1b6b3a 0%, #34d399 100%); }
+.bar-fill-high { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #15803d 0%, #4ade80 100%); }
+.pct-txt { font-size: 15px; font-weight: 700; color: #ffffff; text-align: right; padding-top: 6px; }
+.ev-pos { font-size: 11px; font-weight: 700; color: #4ade80; text-align: right; }
+.ev-neg { font-size: 11px; font-weight: 600; color: #f87171; text-align: right; }
+
+.suggest-box {
+    background: linear-gradient(135deg, #172b20 0%, #1d3226 100%);
+    border: 1px solid #2e6644;
+    border-radius: 14px;
+    padding: 16px 18px;
+    margin-top: 12px;
+}
+.suggest-top { display: flex; justify-content: space-between; align-items: center; }
+.suggest-tag { font-size: 11px; font-weight: 700; color: #86efac; letter-spacing: 1px; text-transform: uppercase; }
+.suggest-pick { font-size: 20px; font-weight: 800; color: #ffffff; margin: 4px 0 8px 0; }
+.suggest-pct { font-size: 20px; font-weight: 800; color: #86efac; }
+.suggest-desc { font-size: 13px; color: #d1e7d8; line-height: 1.45; margin-bottom: 12px; }
+.suggest-foot {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-top: 1px solid #2b543b;
+    padding-top: 10px;
+}
+.bank-badge { font-size: 16px; font-weight: 800; color: #facc15; }
+
+.sgp-box {
+    background: #1a1d22;
+    border: 1px solid #354152;
+    border-radius: 14px;
+    padding: 14px 18px;
+    margin-top: 12px;
+}
+.sgp-badge {
+    display: inline-block;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid #38bdf8;
+    color: #bae6fd;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    text-transform: uppercase;
+    margin-right: 6px;
+}
+.sgp-leg { font-size: 13.5px; color: #e5e7eb; padding: 3px 0; }
+
+.chips-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.chip-green {
+    background: rgba(34, 197, 94, 0.14); border: 1px solid #22c55e;
+    color: #86efac; font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+}
+.chip-blue {
+    background: rgba(56, 189, 248, 0.12); border: 1px solid #38bdf8;
+    color: #bae6fd; font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+}
+.chip-inj {
+    background: rgba(234, 179, 8, 0.10); border: 1px solid #b48a1e;
+    color: #fde047; font-size: 11px; padding: 3px 10px; border-radius: 999px;
+}
+
+.libreta-card {
+    background-color: #211e1a;
+    background-image: repeating-linear-gradient(to bottom, transparent, transparent 29px, rgba(255,255,255,0.055) 30px);
+    border: 1px solid #3a342d;
+    border-radius: 16px;
+    padding: 20px 22px 20px 44px;
+    position: relative;
+    color: #f3ede4;
+}
+.libreta-card::before {
+    content: "";
+    position: absolute;
+    left: 28px;
+    top: 0;
+    bottom: 0;
+    width: 1.5px;
+    background: rgba(239, 108, 108, 0.45);
+}
+.lib-title { font-family: 'Caveat', cursive; font-size: 32px; font-weight: 700; color: #7ee2a8; line-height: 1.1; margin-bottom: 2px; }
+.lib-sub { font-size: 12px; color: #c7bfb3; margin-bottom: 12px; }
+.lib-repeat { border: 1.5px dashed #b48a1e; background: rgba(234,179,8,0.07); border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; }
+.lib-repeat-hdr { font-family: 'Caveat', cursive; font-size: 20px; color: #fbbf24; font-weight: 700; margin-bottom: 4px; }
+.lib-team-hdr { display: flex; align-items: center; gap: 12px; margin: 10px 0 12px 0; }
+.lib-avatar {
+    background: #c4b5fd; color: #1e1b2e; font-weight: 800; font-size: 14px;
+    width: 48px; height: 48px; border-radius: 10px; display: flex; align-items: center; justify-content: center;
+}
+.lib-team-name { font-family: 'Caveat', cursive; font-size: 28px; font-weight: 700; color: #ffffff; line-height: 1.05; }
+.lib-bullet { font-size: 13.5px; margin: 5px 0; color: #ece6dc; line-height: 1.45; }
+.hl-green { background: rgba(34, 197, 94, 0.28); color: #bbf7d0; padding: 1px 6px; border-radius: 4px; font-weight: 600; }
+.hl-yellow { background: rgba(234, 179, 8, 0.28); color: #fef08a; padding: 1px 6px; border-radius: 4px; font-weight: 600; }
+.hl-pink { background: rgba(244, 114, 182, 0.28); color: #fbcfe8; padding: 1px 6px; border-radius: 4px; font-weight: 600; }
+.lib-legend { font-size: 11px; color: #c7bfb3; margin: 12px 0 8px 0; }
+.lib-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+.lib-table th { font-family: 'Caveat', cursive; font-size: 18px; color: #7ee2a8; text-align: left; border-bottom: 1.5px solid #4a4239; padding: 5px 6px; }
+.lib-table td { padding: 6px 6px; border-bottom: 1px solid rgba(255,255,255,0.07); color: #f3ede4; }
+.badge-g { background: #16a34a; color: #fff; font-weight: 700; padding: 1px 7px; border-radius: 5px; font-size: 11px; }
+.badge-e { background: #ca8a04; color: #fff; font-weight: 700; padding: 1px 7px; border-radius: 5px; font-size: 11px; }
+.badge-p { background: #dc2626; color: #fff; font-weight: 700; padding: 1px 7px; border-radius: 5px; font-size: 11px; }
+.badge-y { background: rgba(234, 179, 8, 0.30); color: #fef08a; font-weight: 700; padding: 1px 7px; border-radius: 5px; font-size: 12px; }
+.lib-foot-row td { font-weight: 700; border-top: 1.5px solid #594f44; color: #ffffff; padding-top: 8px; }
+.lib-note { font-size: 11px; color: #a89f93; margin-top: 12px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 8px; }
+</style>
+""", unsafe_allow_html=True)
 
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "es-MX,es;q=0.9,en;q=0.8",
 }
-
-MERCADOS_UCL = [
-    "1x2 (90 min)",
-    "Doble Oportunidad",
-    "Empate No Acción (DNB)",
-    "Goles Totales",
-    "Ambos Anotan (BTTS)",
-    "Total Goles Equipo",
-    "Hándicap (Spread)",
-    "Combo (Doble Op. + Goles)",
-]
 
 
 def norm_txt(s):
@@ -40,25 +185,54 @@ def http_get_json(url, params=None, timeout=12):
     return r.json()
 
 
+def clamp_cuota(val):
+    try:
+        v = float(val)
+        if np.isnan(v) or np.isinf(v):
+            return 1.90
+        return round(float(np.clip(v, 1.01, 25.0)), 2)
+    except Exception:
+        return 1.90
+
+
 def americano_a_dec(us):
     if us is None or pd.isna(us) or us == 0:
         return None
     try:
         us = float(us)
-        return (100.0 / abs(us)) + 1.0 if us < 0 else (us / 100.0) + 1.0
+        return clamp_cuota((100.0 / abs(us)) + 1.0 if us < 0 else (us / 100.0) + 1.0)
     except Exception:
         return None
 
 
-def dec_a_americano(dec):
-    if dec <= 1.01:
-        return -10000
-    return int(round((dec - 1) * 100)) if dec >= 2.0 else int(round(-100 / (dec - 1)))
+def cuota_justa(prob_pct):
+    return round(100.0 / max(2.0, float(prob_pct)), 2)
 
 
-def estimar_momio_casa(prob_pct, margen=1.055):
-    prob_vig = min(0.95, max(0.08, (prob_pct / 100.0) * margen))
-    return max(1.04, round(1.0 / prob_vig, 2))
+def momio_realista_casa(prob_pct, tipo="main"):
+    """Curva Power-Vig calibrada a márgenes reales de Draftea / Caliente / Bet Builder."""
+    p = float(np.clip(prob_pct / 100.0, 0.04, 0.95))
+    gamma = {"main": 0.93, "alt": 0.85, "sgp": 0.81}.get(tipo, 0.90)
+    return clamp_cuota(1.0 / min(0.955, p ** gamma))
+
+
+def kelly_pct_bank(prob_pct, cuota_dec):
+    p = float(prob_pct) / 100.0
+    b = float(cuota_dec) - 1.0
+    if b <= 0.02:
+        return 0.0
+    f = (p * b - (1.0 - p)) / b
+    return round(float(np.clip(f * 0.25 * 100.0, 1.0, 5.0)), 1) if f > 0 else 0.0
+
+
+def iso_a_fecha_cst(iso_str):
+    if not iso_str:
+        return ""
+    try:
+        dt = datetime.fromisoformat(str(iso_str).replace("Z", "+00:00"))
+        return (dt.replace(tzinfo=None) - timedelta(hours=6)).strftime("%Y-%m-%d")
+    except Exception:
+        return str(iso_str)[:10]
 
 
 def iso_a_hora_cst(iso_str):
@@ -66,106 +240,35 @@ def iso_a_hora_cst(iso_str):
         return "-"
     try:
         dt = datetime.fromisoformat(str(iso_str).replace("Z", "+00:00"))
-        dt_mx = dt.replace(tzinfo=None) - timedelta(hours=6)
-        return dt_mx.strftime("%H:%M CST")
+        return (dt.replace(tzinfo=None) - timedelta(hours=6)).strftime("%H:%M CST")
     except Exception:
         return "-"
 
 
-# --- MODELO POISSON BIVARIADO + DIXON-COLES (90 MIN FÚTBOL) ---
-def construir_matriz_ucl(lam_h, lam_a, rho=-0.07):
-    max_g = 9
-    g = np.arange(max_g + 1)
-    ph = poisson.pmf(g, max(0.25, lam_h))
-    pa = poisson.pmf(g, max(0.25, lam_a))
-    mat = np.outer(ph, pa)
-
-    # Ajuste Dixon-Coles para marcadores bajos (calibrado a empates reales de Champions)
-    mat[0, 0] *= max(0.2, 1.0 - lam_h * lam_a * rho)
-    mat[0, 1] *= max(0.2, 1.0 + lam_h * rho)
-    mat[1, 0] *= max(0.2, 1.0 + lam_a * rho)
-    mat[1, 1] *= max(0.2, 1.0 - rho)
-    mat = mat / mat.sum()
-
-    p_home = float(np.sum(np.tril(mat, k=-1)))   # fila h > col a
-    p_away = float(np.sum(np.triu(mat, k=1)))    # col a > fila h
-    p_draw = float(np.trace(mat))                # h == a
-    p_btts_si = float(np.sum(mat[1:, 1:]))
-
-    dist_tot, dist_h, dist_a, dist_diff_h = {}, {}, {}, {}
-    for h in range(max_g + 1):
-        for a in range(max_g + 1):
-            p = float(mat[h, a])
-            dist_tot[h + a] = dist_tot.get(h + a, 0.0) + p
-            dist_h[h] = dist_h.get(h, 0.0) + p
-            dist_a[a] = dist_a.get(a, 0.0) + p
-            dist_diff_h[h - a] = dist_diff_h.get(h - a, 0.0) + p
-
-    return {
-        "mat": mat,
-        "p_home": p_home, "p_draw": p_draw, "p_away": p_away,
-        "p_1x": p_home + p_draw,
-        "p_x2": p_away + p_draw,
-        "p_12": p_home + p_away,
-        "p_dnb_home": p_home / max(0.05, p_home + p_away),
-        "p_dnb_away": p_away / max(0.05, p_home + p_away),
-        "p_btts_si": p_btts_si,
-        "p_btts_no": 1.0 - p_btts_si,
-        "dist_tot": dist_tot, "dist_h": dist_h, "dist_a": dist_a,
-        "dist_diff_h": dist_diff_h,
-        "exp_h": sum(k * v for k, v in dist_h.items()),
-        "exp_a": sum(k * v for k, v in dist_a.items()),
-        "exp_tot": sum(k * v for k, v in dist_tot.items()),
-    }
-
-
-def prob_ou(dist_d, direccion, linea):
-    p = sum(prob for g, prob in dist_d.items() if (g > linea if direccion == "Over" else g < linea))
-    return float(np.clip(p, 0.02, 0.97))
-
-
-def prob_spread(mat_d, es_home, linea):
-    p = sum(prob for d, prob in mat_d["dist_diff_h"].items() if ((d if es_home else -d) + float(linea)) > 0)
-    return float(np.clip(p, 0.02, 0.97))
-
-
-def prob_combo(mat_d, lado, dir_g, linea_g):
-    """Calcula probabilidad exacta en la matriz conjunta (ej: 1X y Over 1.5)."""
-    mat = mat_d["mat"]
-    n = mat.shape[0]
-    p = 0.0
-    for h in range(n):
-        for a in range(n):
-            ok_lado = (h >= a) if lado == "1X" else ((a >= h) if lado == "X2" else True)
-            ok_g = ((h + a) > linea_g) if dir_g == "Over" else ((h + a) < linea_g)
-            if ok_lado and ok_g:
-                p += float(mat[h, a])
-    return float(np.clip(p, 0.02, 0.96))
-
-
-def recalcular_prob_ucl(row, nueva_linea):
-    mat = construir_matriz_ucl(float(row["_lam_h"]), float(row["_lam_a"]))
-    dt = row["_dist_tipo"]
-    if dt == "total":
-        return round(prob_ou(mat["dist_tot"], row["_dir"], nueva_linea) * 100.0, 1)
-    if dt == "team_total":
-        d = mat["dist_h"] if row["_es_home"] else mat["dist_a"]
-        return round(prob_ou(d, row["_dir"], nueva_linea) * 100.0, 1)
-    if dt == "spread":
-        return round(prob_spread(mat, bool(row["_es_home"]), nueva_linea) * 100.0, 1)
-    if dt == "combo":
-        return round(prob_combo(mat, row["_lado"], row["_dir"], nueva_linea) * 100.0, 1)
-    return float(row["Prob_IA_%"])
-
-
-# --- 1. APIS ESPN CHAMPIONS LEAGUE (GRATIS, SIN LLAVE) ---
-@st.cache_data(ttl=900, show_spinner=False)
-def obtener_partidos_ucl(fecha_str):
-    ymd = fecha_str.replace("-", "")
+# --- 1. APIS ESPN CHAMPIONS (BLINDADAS CONTRA NULOS + DETECTOR DE JORNADAS) ---
+@st.cache_data(ttl=3600, show_spinner=False)
+def detectar_fechas_champions(hoy_str):
+    hoy_dt = datetime.strptime(hoy_str, "%Y-%m-%d").date()
+    ini = (hoy_dt - timedelta(days=35)).strftime("%Y%m%d")
+    fin = (hoy_dt + timedelta(days=60)).strftime("%Y%m%d")
     try:
         data = http_get_json(
             "https://site.api.espn.com/apis/site/v2/sports/soccer/uefa.champions/scoreboard",
-            params={"dates": ymd},
+            params={"dates": f"{ini}-{fin}"},
+            timeout=15,
+        )
+        fechas = sorted({iso_a_fecha_cst(ev.get("date", "")) for ev in data.get("events", []) if ev.get("date")})
+        return [f for f in fechas if f]
+    except Exception:
+        return []
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def obtener_partidos_ucl(fecha_str):
+    try:
+        data = http_get_json(
+            "https://site.api.espn.com/apis/site/v2/sports/soccer/uefa.champions/scoreboard",
+            params={"dates": fecha_str.replace("-", "")},
         )
     except Exception:
         return []
@@ -173,16 +276,18 @@ def obtener_partidos_ucl(fecha_str):
     juegos = []
     for ev in data.get("events", []):
         comp = (ev.get("competitions") or [{}])[0]
+        if not isinstance(comp, dict):
+            continue
         h_info, a_info = {}, {}
         for c in comp.get("competitors") or []:
-            t = c.get("team") or {}
+            t = c.get("team") if isinstance(c.get("team"), dict) else {}
             sc_raw = c.get("score")
             sc_val = int(sc_raw) if (sc_raw is not None and str(sc_raw).isdigit()) else None
             obj = {
                 "id": str(t.get("id", "")),
                 "name": t.get("shortDisplayName") or t.get("displayName") or t.get("abbreviation") or "",
                 "full": t.get("displayName") or "",
-                "abbr": str(t.get("abbreviation") or "").upper(),
+                "abbr": str(t.get("abbreviation") or "").upper()[:4],
                 "score": sc_val,
                 "form": str(c.get("form") or ""),
             }
@@ -199,7 +304,7 @@ def obtener_partidos_ucl(fecha_str):
         en_vivo = (st_state == "in")
         hora_cst = iso_a_hora_cst(ev.get("date", ""))
 
-        # Momios en vivo de ESPN (si están publicados)
+        # Blindaje completo contra odds nulos en partidos finalizados
         odds_list = [x for x in (comp.get("odds") or []) if isinstance(x, dict)]
         od = odds_list[0] if odds_list else {}
         h_od = od.get("homeTeamOdds") if isinstance(od.get("homeTeamOdds"), dict) else {}
@@ -213,26 +318,19 @@ def obtener_partidos_ucl(fecha_str):
             except Exception:
                 ou_val = None
 
-        if terminado and h_info["score"] is not None and a_info["score"] is not None:
-            etiq = f"{h_info['name']} {h_info['score']}-{a_info['score']} {a_info['name']} [Final]"
-        elif en_vivo and h_info["score"] is not None and a_info["score"] is not None:
-            etiq = f"EN VIVO · {h_info['name']} {h_info['score']}-{a_info['score']} {a_info['name']}"
-        else:
-            etiq = f"{hora_cst} · {h_info['name']} vs {a_info['name']}"
+        prov = od.get("provider") if isinstance(od.get("provider"), dict) else {}
 
         juegos.append({
             "event_id": str(ev.get("id", "")),
             "home": h_info, "away": a_info,
             "hora_cst": hora_cst,
-            "state": "FINAL" if terminado else ("LIVE" if en_vivo else "FUT"),
             "terminado": terminado, "en_vivo": en_vivo,
-            "home_ml": h_od.get("moneyLine"),
-            "away_ml": a_od.get("moneyLine"),
-            "draw_ml": d_od.get("moneyLine"),
+            "home_ml": americano_a_dec(h_od.get("moneyLine")),
+            "away_ml": americano_a_dec(a_od.get("moneyLine")),
+            "draw_ml": americano_a_dec(d_od.get("moneyLine")),
             "over_under": ou_val,
-            "fuente_odds": (od.get("provider") or {}).get("name", "ESPN") if od else "",
-            "partido_filtro": etiq,
-            "game_key": f"UCL_{h_info['id']}_{a_info['id']}",
+            "fuente_odds": prov.get("name", "ESPN") if od else "",
+            "game_key": f"UCL_{fecha_str}_{h_info['id']}_{a_info['id']}",
         })
     return juegos
 
@@ -255,9 +353,9 @@ def obtener_standings_ucl():
     _extraer_entries(data, entries)
     por_id, por_nom = {}, {}
     for ent in entries:
-        t = ent.get("team") or {}
+        t = ent.get("team") if isinstance(ent.get("team"), dict) else {}
         tid = str(t.get("id", ""))
-        smap = {s.get("name"): s.get("value") for s in ent.get("stats", []) if s.get("name")}
+        smap = {s.get("name"): s.get("value") for s in ent.get("stats", []) if isinstance(s, dict) and s.get("name")}
         gp = float(smap.get("gamesPlayed") or 0.0)
         gf = float(smap.get("pointsFor") or smap.get("goalsFor") or 0.0)
         ga = float(smap.get("pointsAgainst") or smap.get("goalsAgainst") or 0.0)
@@ -267,10 +365,7 @@ def obtener_standings_ucl():
         l_ = int(float(smap.get("losses") or 0.0))
         rank = int(float(smap.get("rank") or 18))
 
-        info = {
-            "gp": gp, "gf": gf, "ga": ga, "pts": pts,
-            "rank": rank, "rec": f"{w}-{d}-{l_} ({pts} pts)",
-        }
+        info = {"gp": gp, "gf": gf, "ga": ga, "pts": pts, "rank": rank, "rec": f"{w}-{d}-{l_} ({pts} pts)"}
         if tid:
             por_id[tid] = info
         for k_n in (t.get("displayName"), t.get("shortDisplayName"), t.get("abbreviation")):
@@ -279,716 +374,833 @@ def obtener_standings_ucl():
     return por_id, por_nom
 
 
-# --- THE ODDS API OPCIONAL PARA CHAMPIONS ---
-@st.cache_data(ttl=1800, show_spinner="Consultando momios reales Champions (The Odds API)...")
-def consultar_the_odds_api_ucl(api_key, picks_clave):
-    base = "https://api.the-odds-api.com/v4/sports/soccer_uefa_champs_league/odds"
-    try:
-        r = requests.get(
-            base,
-            params={
-                "apiKey": api_key,
-                "regions": "us,eu",
-                "markets": "h2h,totals,btts",
-                "oddsFormat": "decimal",
-            },
-            timeout=15,
-        )
-        rest = r.headers.get("x-requests-remaining")
-        if r.status_code != 200:
-            return {}, rest, f"Error de The Odds API ({r.status_code}): revisa tu clave."
-        eventos = r.json()
-    except Exception as e:
-        return {}, None, f"Error de conexión: {e}"
+def _fetch_l10_club(team_id, fecha_limite):
+    """Trae hasta 10 partidos reales recientes del club (todas las competencias) ANTES de fecha_limite."""
+    if not team_id:
+        return team_id, []
+    urls = [
+        f"https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/{team_id}/schedule",
+        f"https://site.api.espn.com/apis/site/v2/sports/soccer/uefa.champions/teams/{team_id}/schedule",
+    ]
+    for url in urls:
+        try:
+            data = http_get_json(url, timeout=10)
+            juegos = []
+            for ev in data.get("events", []):
+                comp = (ev.get("competitions") or [{}])[0]
+                if not isinstance(comp, dict):
+                    continue
+                st_type = (comp.get("status") or {}).get("type") or {}
+                if not st_type.get("completed"):
+                    continue
+                gdate = iso_a_fecha_cst(ev.get("date", ""))
+                if not gdate or gdate >= fecha_limite:
+                    continue
 
-    resultados = {}
-    for jug_h, jug_a, merc, opc, linea in picks_clave:
-        nh, na = norm_txt(jug_h), norm_txt(jug_a)
-        ev_match = None
-        for ev in eventos:
-            eh, ea = norm_txt(ev.get("home_team", "")), norm_txt(ev.get("away_team", ""))
-            if (nh in eh or eh in nh) and (na in ea or ea in na):
-                ev_match = ev
-                break
-        if not ev_match:
+                ht_id, at_id, hn, an, hs, as_ = "", "", "", "", None, None
+                for c in comp.get("competitors") or []:
+                    t = c.get("team") if isinstance(c.get("team"), dict) else {}
+                    sc = c.get("score")
+                    sc_v = sc.get("value") if isinstance(sc, dict) else sc
+                    if sc_v is None:
+                        continue
+                    try:
+                        sc_i = int(float(sc_v))
+                    except Exception:
+                        continue
+                    nm = t.get("abbreviation") or t.get("shortDisplayName") or ""
+                    if c.get("homeAway") == "home":
+                        ht_id, hn, hs = str(t.get("id", "")), str(nm), sc_i
+                    elif c.get("homeAway") == "away":
+                        at_id, an, as_ = str(t.get("id", "")), str(nm), sc_i
+                if hs is None or as_ is None:
+                    continue
+
+                es_home = (ht_id == str(team_id))
+                gf = hs if es_home else as_
+                ga = as_ if es_home else hs
+                rival = an if es_home else hn
+                res = "G" if gf > ga else ("E" if gf == ga else "P")
+                juegos.append({
+                    "date": gdate,
+                    "es_home": es_home,
+                    "rival_txt": f"vs {rival}" if es_home else f"@ {rival}",
+                    "gf": gf, "ga": ga,
+                    "dif": gf - ga, "tot": gf + ga,
+                    "res": res,
+                    "btts": (gf >= 1 and ga >= 1),
+                })
+            juegos.sort(key=lambda x: x["date"], reverse=True)
+            if juegos:
+                return team_id, juegos[:10]
+        except Exception:
             continue
-
-        mejor = None
-        for bk in ev_match.get("bookmakers", []):
-            bk_name = bk.get("title", "Libro")
-            for mk in bk.get("markets", []):
-                mkey = mk.get("key")
-                if merc == "1x2 (90 min)" and mkey == "h2h":
-                    for out in mk.get("outcomes", []):
-                        on = norm_txt(out.get("name", ""))
-                        if (opc == "HOME" and (nh in on or on in nh)) or \
-                           (opc == "AWAY" and (na in on or on in na)) or \
-                           (opc == "DRAW" and "draw" in on):
-                            p = float(out.get("price", 0) or 0)
-                            if p > 1.01 and (mejor is None or p > mejor[1]):
-                                mejor = (0.0, p, None, bk_name)
-                elif merc == "Goles Totales" and mkey == "totals":
-                    for out in mk.get("outcomes", []):
-                        if out.get("name") == opc and out.get("point") is not None:
-                            diff = abs(float(out["point"]) - float(linea))
-                            p = float(out.get("price", 0) or 0)
-                            if p > 1.01 and (mejor is None or diff < mejor[0]):
-                                mejor = (diff, p, float(out["point"]), bk_name)
-                elif merc == "Ambos Anotan (BTTS)" and mkey == "btts":
-                    obj_n = "Yes" if opc == "SI" else "No"
-                    for out in mk.get("outcomes", []):
-                        if out.get("name") == obj_n:
-                            p = float(out.get("price", 0) or 0)
-                            if p > 1.01 and (mejor is None or p > mejor[1]):
-                                mejor = (0.0, p, None, bk_name)
-        if mejor:
-            resultados[(jug_h, jug_a, merc)] = {
-                "decimal": round(mejor[1], 2), "linea": mejor[2], "fuente": mejor[3]
-            }
-    return resultados, rest, None
+    return team_id, []
 
 
-# --- 2. MOTOR PRINCIPAL IA CHAMPIONS LEAGUE ---
-@st.cache_data(ttl=1200, show_spinner="Calculando modelo Dixon-Coles para Champions League...")
-def generar_modelo_ucl(fecha_str, perfil_lineas):
-    es_normal = (perfil_lineas == "Normal de Casa (Estándar)")
-    hoy_dt = (datetime.utcnow() - timedelta(hours=6)).date()
-    fecha_dt = datetime.strptime(fecha_str, "%Y-%m-%d").date()
+@st.cache_data(ttl=1800, show_spinner="Descargando últimos 10 partidos reales de cada club...")
+def cargar_l10_clubes(ids_tuple, fecha_str):
+    res = {}
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        futs = [ex.submit(_fetch_l10_club, tid, fecha_str) for tid in ids_tuple]
+        for f in as_completed(futs):
+            tid, logs = f.result()
+            res[tid] = logs
+    return res
 
-    juegos = obtener_partidos_ucl(fecha_str)
-    if not juegos:
-        return pd.DataFrame(), [], {}, 0
 
-    st_id, st_nom = obtener_standings_ucl()
-    # Media real de goles por equipo en la Fase de Liga actual (~1.58 goles/equipo)
-    if st_id:
-        tot_gf = sum(v["gf"] for v in st_id.values())
-        tot_gp = max(1.0, sum(v["gp"] for v in st_id.values()))
-        liga_gf = float(np.clip(tot_gf / tot_gp, 1.30, 1.85))
-    else:
-        liga_gf = 1.56
+# --- 2. MODELO POISSON BIVARIADO + DIXON-COLES (MATRIZ 9x9 EXACTA) ---
+def construir_matriz_ucl(lam_h, lam_a, rho=-0.07):
+    max_g = 9
+    g = np.arange(max_g + 1)
+    mat = np.outer(poisson.pmf(g, max(0.25, lam_h)), poisson.pmf(g, max(0.25, lam_a)))
+    mat[0, 0] *= max(0.2, 1.0 - lam_h * lam_a * rho)
+    mat[0, 1] *= max(0.2, 1.0 + lam_h * rho)
+    mat[1, 0] *= max(0.2, 1.0 + lam_a * rho)
+    mat[1, 1] *= max(0.2, 1.0 - rho)
+    mat /= mat.sum()
 
-    def buscar_st(info_eq):
-        s = st_id.get(info_eq["id"]) or st_nom.get(norm_txt(info_eq["full"])) or st_nom.get(norm_txt(info_eq["name"]))
-        if s:
-            return dict(s)
-        return {"gp": 0.0, "gf": 0.0, "ga": 0.0, "pts": 0, "rank": 18, "rec": "Sin tabla"}
+    def p_cond(fn):
+        s_p = sum(float(mat[h, a]) for h in range(max_g + 1) for a in range(max_g + 1) if fn(h, a))
+        return round(float(np.clip(s_p * 100.0, 2.0, 96.0)), 1)
 
-    picks_all = []
-    vistas_partido = {}
-    espn_cnt = 0
+    p_h = p_cond(lambda h, a: h > a)
+    p_d = p_cond(lambda h, a: h == a)
+    p_a = round(max(2.0, 100.0 - p_h - p_d), 1)
+    p_dnb_h = round(float(np.clip((p_h / max(1.0, p_h + p_a)) * 100.0, 5.0, 95.0)), 1)
+    p_dnb_a = round(100.0 - p_dnb_h, 1)
 
-    for j in juegos:
-        h_eq, a_eq = j["home"], j["away"]
-        hn, an = h_eq["name"], a_eq["name"]
-        sh, sa = buscar_st(h_eq), buscar_st(a_eq)
+    exp_h = sum(h * float(mat[h, :].sum()) for h in range(max_g + 1))
+    exp_a = sum(a * float(mat[:, a].sum()) for a in range(max_g + 1))
 
-        # Auditoría limpia: si es un juego reciente ya terminado, descontamos sus propios goles de la tabla
-        if j["terminado"] and fecha_dt >= (hoy_dt - timedelta(days=3)) and h_eq["score"] is not None and a_eq["score"] is not None:
-            if sh["gp"] >= 1:
-                sh["gf"] = max(0.0, sh["gf"] - h_eq["score"])
-                sh["ga"] = max(0.0, sh["ga"] - a_eq["score"])
-                sh["gp"] = max(0.0, sh["gp"] - 1.0)
-            if sa["gp"] >= 1:
-                sa["gf"] = max(0.0, sa["gf"] - a_eq["score"])
-                sa["ga"] = max(0.0, sa["ga"] - h_eq["score"])
-                sa["gp"] = max(0.0, sa["gp"] - 1.0)
+    return {
+        "mat": mat, "p_cond": p_cond,
+        "p_h": p_h, "p_d": p_d, "p_a": p_a,
+        "p_1x": round(min(96.0, p_h + p_d), 1),
+        "p_x2": round(min(96.0, p_a + p_d), 1),
+        "p_dnb_h": p_dnb_h, "p_dnb_a": p_dnb_a,
+        "p_btts_si": p_cond(lambda h, a: h >= 1 and a >= 1),
+        "p_btts_no": p_cond(lambda h, a: h == 0 or a == 0),
+        "exp_h": exp_h, "exp_a": exp_a, "exp_tot": exp_h + exp_a,
+    }
 
-        # Suavizado Bayesiano (k=4.0 evita distorsiones cuando solo van 5 jornadas)
-        k_prior = 4.0
-        h_att = (sh["gf"] + k_prior * liga_gf) / (sh["gp"] + k_prior)
-        h_def = (sh["ga"] + k_prior * liga_gf) / (sh["gp"] + k_prior)
-        a_att = (sa["gf"] + k_prior * liga_gf) / (sa["gp"] + k_prior)
-        a_def = (sa["ga"] + k_prior * liga_gf) / (sa["gp"] + k_prior)
 
-        # Ventaja de localía en Champions (~1.12x local / ~0.90x visita)
-        lam_h = (h_att * a_def) / liga_gf * 1.12
-        lam_a = (a_att * h_def) / liga_gf * 0.90
+# --- 3. LIBRETA L10 FÚTBOL ---
+def analizar_libreta_ucl(logs, linea_tot=2.5):
+    if not logs:
+        return None
+    n = len(logs)
+    wins = sum(1 for x in logs if x["res"] == "G")
+    draws = sum(1 for x in logs if x["res"] == "E")
+    losses = n - wins - draws
 
-        # Ajuste suave por calidad relativa en tabla (diferencia de puntos por partido)
-        ppg_h = (sh["pts"] / max(1.0, sh["gp"])) if sh["gp"] > 0 else 1.4
-        ppg_a = (sa["pts"] / max(1.0, sa["gp"])) if sa["gp"] > 0 else 1.4
-        diff_ppg = float(np.clip((ppg_h - ppg_a) * 0.06, -0.14, 0.14))
-        lam_h *= (1.0 + diff_ppg)
-        lam_a *= (1.0 - diff_ppg)
-
-        fuente_ln = "Modelo IA Champions"
-        if j["home_ml"] is not None or j["over_under"] is not None:
-            espn_cnt += 1
-            fuente_ln = f"En vivo ({j['fuente_odds'] or 'ESPN'})"
-            if j["over_under"] is not None:
-                tot_ia = lam_h + lam_a
-                if tot_ia > 0:
-                    fac = (0.70 * tot_ia + 0.30 * float(j["over_under"])) / tot_ia
-                    lam_h *= fac
-                    lam_a *= fac
-
-        lam_h = float(np.clip(lam_h, 0.45, 3.6))
-        lam_a = float(np.clip(lam_a, 0.35, 3.2))
-        mat = construir_matriz_ucl(lam_h, lam_a)
-        partido_txt = f"{hn} vs {an}"
-
-        vistas_partido[j["partido_filtro"]] = {
-            "home": hn, "away": an, "lam_h": lam_h, "lam_a": lam_a,
-            "mat": mat, "sh": sh, "sa": sa, "juego": j,
-        }
-
-        def agregar(mercado, sel, prob, momio_ref, ref_txt, dist_tipo,
-                    es_home=True, direccion="", linea_num=0.0, step_edit=1.0,
-                    lado="", opc_eval="", bono=0.0, push_pct=0.0):
-            p_pct = round(float(np.clip(prob * 100.0, 4.0, 96.0)), 1)
-            picks_all.append({
-                "Mercado": mercado, "Seleccion": sel,
-                "Partido": partido_txt, "Partido_Filtro": j["partido_filtro"],
-                "Hora_CST": j["hora_cst"], "Terminado": j["terminado"],
-                "Prob_IA_%": p_pct, "Momio_Ref_Dec": round(float(momio_ref), 2),
-                "Fuente_Ref": fuente_ln if mercado in ("1x2 (90 min)", "Goles Totales") else "Modelo IA Champions",
-                "Referencia": ref_txt, "Score_IA": round(p_pct + bono, 1),
-                "_lam_h": lam_h, "_lam_a": lam_a, "_dist_tipo": dist_tipo,
-                "_es_home": es_home, "_dir": direccion, "_linea_num": float(linea_num),
-                "_step_edit": float(step_edit), "_lado": lado, "_opc_eval": opc_eval,
-                "_push_pct": push_pct, "_game_key": j["game_key"],
-                "_hn": hn, "_an": an, "_hs": h_eq["score"], "_as": a_eq["score"],
-            })
-
-        # 1. 1x2 (90 min)
-        if mat["p_home"] >= mat["p_away"]:
-            p_1x2, eq_1x2, opc_1x2, ml_us = mat["p_home"], hn, "HOME", j["home_ml"]
+    # Racha actual (victorias, invicto o derrotas)
+    racha_g, racha_inv, racha_p = 0, 0, 0
+    for x in logs:
+        if x["res"] == "G":
+            racha_g += 1
         else:
-            p_1x2, eq_1x2, opc_1x2, ml_us = mat["p_away"], an, "AWAY", j["away_ml"]
-        if p_1x2 * 100 >= (48.0 if es_normal else 56.0):
-            m_dec = americano_a_dec(ml_us) or estimar_momio_casa(p_1x2 * 100)
-            agregar(
-                "1x2 (90 min)", f"{eq_1x2} gana (90m)", p_1x2, m_dec,
-                f"Proy: {hn} {mat['exp_h']:.2f} - {mat['exp_a']:.2f} {an} · Empate: {mat['p_draw']*100:.0f}%",
-                "1x2", es_home=(opc_1x2 == "HOME"), opc_eval=opc_1x2, bono=2.5
-            )
-
-        # 2. DOBLE OPORTUNIDAD (1X / X2)
-        if mat["p_1x"] >= mat["p_x2"]:
-            p_do, sel_do, opc_do = mat["p_1x"], f"{hn} o Empate (1X)", "1X"
+            break
+    for x in logs:
+        if x["res"] in ("G", "E"):
+            racha_inv += 1
         else:
-            p_do, sel_do, opc_do = mat["p_x2"], f"{an} o Empate (X2)", "X2"
-        if p_do * 100 >= (68.0 if es_normal else 73.0):
-            agregar(
-                "Doble Oportunidad", sel_do, p_do, estimar_momio_casa(p_do * 100, 1.045),
-                f"Tabla: {hn} #{sh['rank']} vs {an} #{sa['rank']} · Proy: {mat['exp_h']:.1f}-{mat['exp_a']:.1f}",
-                "doble_op", opc_eval=opc_do, bono=1.5 if es_normal else 4.0
-            )
-
-        # 3. EMPATE NO ACCIÓN (DNB)
-        if mat["p_dnb_home"] >= mat["p_dnb_away"]:
-            p_dnb, eq_dnb, opc_dnb = mat["p_dnb_home"], hn, "HOME"
+            break
+    for x in logs:
+        if x["res"] == "P":
+            racha_p += 1
         else:
-            p_dnb, eq_dnb, opc_dnb = mat["p_dnb_away"], an, "AWAY"
-        if p_dnb * 100 >= (62.0 if es_normal else 68.0):
-            agregar(
-                "Empate No Acción (DNB)", f"{eq_dnb} (Empate anula)", p_dnb,
-                estimar_momio_casa(p_dnb * 100, 1.05),
-                f"Prob. sin empate: {p_dnb*100:.1f}% · Empate (anula): {mat['p_draw']*100:.1f}%",
-                "dnb", es_home=(opc_dnb == "HOME"), opc_eval=opc_dnb,
-                bono=2.5, push_pct=round(mat["p_draw"] * 100, 1)
-            )
-
-        # 4. GOLES TOTALES (↑/↓)
-        if es_normal:
-            ln_tot = 2.5
-            po, pu = prob_ou(mat["dist_tot"], "Over", ln_tot), prob_ou(mat["dist_tot"], "Under", ln_tot)
-            dir_t, p_tot = ("Over", po) if po >= pu else ("Under", pu)
-        else:
-            po15 = prob_ou(mat["dist_tot"], "Over", 1.5)
-            pu35 = prob_ou(mat["dist_tot"], "Under", 3.5)
-            pu45 = prob_ou(mat["dist_tot"], "Under", 4.5)
-            # Evita líneas exageradas (>88% que pagan ~1.08x) si hay una mejor en rango 72%-85%
-            cands_t = [("Over", 1.5, po15), ("Under", 3.5, pu35), ("Under", 4.5, pu45)]
-            dir_t, ln_tot, p_tot = max(cands_t, key=lambda x: x[2] - (0.12 if x[2] > 0.87 else 0.0))
-        if p_tot * 100 >= (55.0 if es_normal else 70.0):
-            fl = "↑" if dir_t == "Over" else "↓"
-            agregar(
-                "Goles Totales", f"{fl} {ln_tot:.1f} goles ({dir_t})", p_tot,
-                estimar_momio_casa(p_tot * 100),
-                f"Total proyectado: {mat['exp_tot']:.2f} goles",
-                "total", direccion=dir_t, linea_num=ln_tot, step_edit=1.0, opc_eval=dir_t, bono=2.0
-            )
-
-        # 5. AMBOS EQUIPOS ANOTAN (BTTS)
-        if mat["p_btts_si"] >= mat["p_btts_no"]:
-            p_bt, sel_bt, opc_bt = mat["p_btts_si"], "Ambos anotan: SÍ", "SI"
-        else:
-            p_bt, sel_bt, opc_bt = mat["p_btts_no"], "Ambos anotan: NO", "NO"
-        if p_bt * 100 >= (55.0 if es_normal else 63.0):
-            agregar(
-                "Ambos Anotan (BTTS)", sel_bt, p_bt, estimar_momio_casa(p_bt * 100),
-                f"Proy: {hn} {mat['exp_h']:.2f} / {an} {mat['exp_a']:.2f}",
-                "btts", opc_eval=opc_bt, bono=1.5
-            )
-
-        # 6. TOTAL DE GOLES POR EQUIPO
-        for eq_n, es_h_e, dist_e, exp_e in [(hn, True, mat["dist_h"], mat["exp_h"]), (an, False, mat["dist_a"], mat["exp_a"])]:
-            if es_normal:
-                ln_e = 1.5
-                poe, pue = prob_ou(dist_e, "Over", ln_e), prob_ou(dist_e, "Under", ln_e)
-                dir_e, p_e = ("Over", poe) if poe >= pue else ("Under", pue)
-            else:
-                ce = [
-                    ("Over", 0.5, prob_ou(dist_e, "Over", 0.5)),
-                    ("Over", 1.5, prob_ou(dist_e, "Over", 1.5)),
-                    ("Under", 2.5, prob_ou(dist_e, "Under", 2.5)),
-                ]
-                dir_e, ln_e, p_e = max(ce, key=lambda x: x[2] - (0.12 if x[2] > 0.87 else 0.0))
-            if p_e * 100 >= (57.0 if es_normal else 70.0):
-                fl = "↑" if dir_e == "Over" else "↓"
-                agregar(
-                    "Total Goles Equipo", f"{eq_n} {fl} {ln_e:.1f} goles ({dir_e})", p_e,
-                    estimar_momio_casa(p_e * 100),
-                    f"{eq_n} proyecta {exp_e:.2f} goles",
-                    "team_total", es_home=es_h_e, direccion=dir_e, linea_num=ln_e, step_edit=1.0,
-                    opc_eval=dir_e, bono=1.5
-                )
-
-        # 7. HÁNDICAP (SPREAD ±1.5)
-        cands_sp = [
-            (hn, True, -1.5, prob_spread(mat, True, -1.5)),
-            (hn, True, +1.5, prob_spread(mat, True, +1.5)),
-            (an, False, -1.5, prob_spread(mat, False, -1.5)),
-            (an, False, +1.5, prob_spread(mat, False, +1.5)),
-        ]
-        if es_normal:
-            eq_s, es_hs, ln_s, p_s = max(cands_sp, key=lambda x: x[3] - (0.12 if x[2] > 0 else 0.0))
-        else:
-            eq_s, es_hs, ln_s, p_s = max([c for c in cands_sp if c[2] > 0], key=lambda x: x[3])
-        if p_s * 100 >= (54.0 if es_normal else 74.0):
-            agregar(
-                "Hándicap (Spread)", f"{eq_s} {ln_s:+.1f}", p_s, estimar_momio_casa(p_s * 100),
-                f"Proy: {hn} {mat['exp_h']:.2f} - {mat['exp_a']:.2f} {an}",
-                "spread", es_home=es_hs, linea_num=ln_s, step_edit=1.0, bono=1.0
-            )
-
-        # 8. COMBO SEGURO (Doble Oportunidad + Goles en matriz conjunta)
-        lado_fav = "1X" if mat["p_1x"] >= mat["p_x2"] else "X2"
-        eq_fav = hn if lado_fav == "1X" else an
-        if es_normal:
-            p_c1 = prob_combo(mat, lado_fav, "Over", 1.5)
-            p_c2 = prob_combo(mat, lado_fav, "Under", 3.5)
-            dir_c, ln_c, p_c = ("Over", 1.5, p_c1) if p_c1 >= p_c2 else ("Under", 3.5, p_c2)
-        else:
-            p_c1 = prob_combo(mat, lado_fav, "Over", 1.5)
-            p_c2 = prob_combo(mat, lado_fav, "Under", 4.5)
-            dir_c, ln_c, p_c = ("Over", 1.5, p_c1) if p_c1 >= p_c2 else ("Under", 4.5, p_c2)
-        if p_c * 100 >= (55.0 if es_normal else 65.0):
-            fl = "↑" if dir_c == "Over" else "↓"
-            agregar(
-                "Combo (Doble Op. + Goles)", f"{eq_fav} ({lado_fav}) y {fl} {ln_c:.1f} goles", p_c,
-                estimar_momio_casa(p_c * 100, 1.06),
-                f"Correlación exacta · Proy: {mat['exp_h']:.1f}-{mat['exp_a']:.1f}",
-                "combo", lado=lado_fav, direccion=dir_c, linea_num=ln_c, step_edit=1.0, bono=2.5
-            )
-
-    df_out = pd.DataFrame(picks_all)
-    if not df_out.empty:
-        reales, estados = [], []
-        for _, r in df_out.iterrows():
-            if not r["Terminado"] or r["_hs"] is None or r["_as"] is None:
-                reales.append("-")
-                estados.append("⏳ Pendiente")
-                continue
-
-            hs, as_ = int(r["_hs"]), int(r["_as"])
-            marc = f"{r['_hn']} {hs} - {as_} {r['_an']}"
-            m = r["Mercado"]
-
-            if m == "1x2 (90 min)":
-                reales.append(marc)
-                res = "HOME" if hs > as_ else ("AWAY" if as_ > hs else "DRAW")
-                estados.append("✅ GANADA" if res == r["_opc_eval"] else "❌ PERDIDA")
-            elif m == "Doble Oportunidad":
-                reales.append(marc)
-                ok = (hs >= as_) if r["_opc_eval"] == "1X" else (as_ >= hs)
-                estados.append("✅ GANADA" if ok else "❌ PERDIDA")
-            elif m == "Empate No Acción (DNB)":
-                reales.append(marc)
-                if hs == as_:
-                    estados.append("⚪ PUSH (Anulada)")
-                else:
-                    ok = (hs > as_) if r["_opc_eval"] == "HOME" else (as_ > hs)
-                    estados.append("✅ GANADA" if ok else "❌ PERDIDA")
-            elif m == "Goles Totales":
-                tot = hs + as_
-                reales.append(f"{tot} goles ({marc})")
-                ok = (tot > r["_linea_num"]) if r["_dir"] == "Over" else (tot < r["_linea_num"])
-                estados.append("✅ GANADA" if ok else "❌ PERDIDA")
-            elif m == "Ambos Anotan (BTTS)":
-                reales.append(marc)
-                btts = (hs >= 1 and as_ >= 1)
-                ok = btts if r["_opc_eval"] == "SI" else (not btts)
-                estados.append("✅ GANADA" if ok else "❌ PERDIDA")
-            elif m == "Total Goles Equipo":
-                g_e = hs if r["_es_home"] else as_
-                reales.append(f"Anotó {g_e} ({marc})")
-                ok = (g_e > r["_linea_num"]) if r["_dir"] == "Over" else (g_e < r["_linea_num"])
-                estados.append("✅ GANADA" if ok else "❌ PERDIDA")
-            elif m == "Hándicap (Spread)":
-                diff_e = (hs - as_) if r["_es_home"] else (as_ - hs)
-                reales.append(f"{marc} ({diff_e:+d})")
-                estados.append("✅ GANADA" if (diff_e + float(r["_linea_num"])) > 0 else "❌ PERDIDA")
-            elif m == "Combo (Doble Op. + Goles)":
-                tot = hs + as_
-                reales.append(f"{marc} ({tot} goles)")
-                ok_l = (hs >= as_) if r["_lado"] == "1X" else (as_ >= hs)
-                ok_g = (tot > r["_linea_num"]) if r["_dir"] == "Over" else (tot < r["_linea_num"])
-                estados.append("✅ GANADA" if (ok_l and ok_g) else "❌ PERDIDA")
-            else:
-                reales.append(marc)
-                estados.append("⏳ Pendiente")
-
-        df_out["Dato_Real"] = reales
-        df_out["Resultado"] = estados
-        df_out = df_out.sort_values(["Score_IA", "Prob_IA_%"], ascending=[False, False]).reset_index(drop=True)
-
-    return df_out, juegos, vistas_partido, espn_cnt
-
-
-def armar_parlay_ucl(df, num_patas, evitar_mismo_partido, diversificar):
-    if df.empty:
-        return pd.DataFrame()
-    pool = df.sort_values(["Score_IA", "Prob_IA_%"], ascending=[False, False]).copy()
-
-    elegidas, juegos_usados = [], set()
-    mercados_cnt, usados_juego = {}, {}
-    grupo_res = {"1x2 (90 min)", "Doble Oportunidad", "Empate No Acción (DNB)", "Hándicap (Spread)", "Combo (Doble Op. + Goles)"}
-
-    for pasada in (1, 2):
-        for _, row in pool.iterrows():
-            if len(elegidas) == num_patas:
-                break
-            gk, mk = row["_game_key"], row["Mercado"]
-            if evitar_mismo_partido and gk in juegos_usados:
-                continue
-            us_g = usados_juego.get(gk, set())
-            if mk in us_g:
-                continue
-            if mk in grupo_res and any(x in grupo_res for x in us_g):
-                continue
-            if pasada == 1 and diversificar and mercados_cnt.get(mk, 0) >= 1:
-                continue
-
-            elegidas.append(row)
-            juegos_usados.add(gk)
-            usados_juego.setdefault(gk, set()).add(mk)
-            mercados_cnt[mk] = mercados_cnt.get(mk, 0) + 1
-
-    return pd.DataFrame(elegidas)
-
-
-# --- INTERFAZ WEB CHAMPIONS LEAGUE ---
-st.title("IA UEFA Champions League · Parlays y Auditoría")
-
-hoy_mx = (datetime.utcnow() - timedelta(hours=6)).date()
-
-# Si hoy no hubiera jornada de Champions, busca automáticamente la más cercana (hoy, mañana o ayer)
-fecha_default = hoy_mx
-aviso_fecha = None
-if not obtener_partidos_ucl(hoy_mx.strftime("%Y-%m-%d")):
-    for off in (1, -1, 2, -2, 7, 14):
-        cand = hoy_mx + timedelta(days=off)
-        if obtener_partidos_ucl(cand.strftime("%Y-%m-%d")):
-            fecha_default = cand
-            aviso_fecha = f"Hoy ({hoy_mx.strftime('%Y-%m-%d')}) no hay partidos de Champions; se cargó la jornada más cercana ({cand.strftime('%Y-%m-%d')})."
             break
 
-try:
-    api_key_secret = st.secrets.get("ODDS_API_KEY", "")
-except Exception:
-    api_key_secret = ""
+    hg = [x for x in logs if x["es_home"]]
+    ag = [x for x in logs if not x["es_home"]]
+    gf_sum = sum(x["gf"] for x in logs)
+    ga_sum = sum(x["ga"] for x in logs)
+    return {
+        "n": n, "wins": wins, "draws": draws, "losses": losses,
+        "racha_g": racha_g, "racha_inv": racha_inv, "racha_p": racha_p,
+        "home_w": sum(1 for x in hg if x["res"] == "G"), "home_inv": sum(1 for x in hg if x["res"] != "P"), "home_n": len(hg),
+        "away_w": sum(1 for x in ag if x["res"] == "G"), "away_inv": sum(1 for x in ag if x["res"] != "P"), "away_n": len(ag),
+        "over_cnt": sum(1 for x in logs if x["tot"] > linea_tot),
+        "over15_cnt": sum(1 for x in logs if x["tot"] >= 2),
+        "btts_cnt": sum(1 for x in logs if x["btts"]),
+        "anoto_2m": sum(1 for x in logs if x["gf"] >= 2),
+        "arco_0": sum(1 for x in logs if x["ga"] == 0),
+        "gf_sum": gf_sum, "ga_sum": ga_sum, "dif_sum": gf_sum - ga_sum, "tot_sum": gf_sum + ga_sum,
+        "gf_avg": gf_sum / n, "ga_avg": ga_sum / n, "dif_avg": (gf_sum - ga_sum) / n,
+        "tot_avg": (gf_sum + ga_sum) / n,
+        "gf_l3": sum(x["gf"] for x in logs[:3]) / min(3, n),
+    }
 
-if "ucl_odds_cache" not in st.session_state:
-    st.session_state["ucl_odds_cache"] = {}
-if "ucl_odds_ver" not in st.session_state:
-    st.session_state["ucl_odds_ver"] = 0
+
+def render_libreta_ucl_html(h_info, a_info, logs_eq, eq_info, es_h_sel, linea_tot, patrones):
+    st_eq = analizar_libreta_ucl(logs_eq, linea_tot)
+    if not st_eq:
+        return "<div class='libreta-card'>Sin historial reciente disponible en ESPN para este club.</div>"
+    n = st_eq["n"]
+    pat_html = "".join(f"<div style='margin:2px 0;'>{p}</div>" for p in patrones) if patrones else "<div style='color:#c7bfb3;'>Partido parejo sin tendencia extrema dominante.</div>"
+
+    bullets = []
+    if st_eq["racha_g"] >= 2:
+        bullets.append(f"Viene de <span class='hl-green'>{st_eq['racha_g']} victorias seguidas</span>.")
+    elif st_eq["racha_inv"] >= 4:
+        bullets.append(f"Suma <span class='hl-green'>{st_eq['racha_inv']} partidos seguidos sin perder</span>.")
+    elif st_eq["racha_p"] >= 2:
+        bullets.append(f"Viene de <span class='hl-pink'>{st_eq['racha_p']} derrotas seguidas</span>.")
+
+    rec_str = f"{st_eq['wins']}G-{st_eq['draws']}E-{st_eq['losses']}P"
+    if st_eq["wins"] >= 6:
+        rec_html = f"<span class='hl-green'>{rec_str}</span>"
+    elif st_eq["losses"] >= 5:
+        rec_html = f"<span class='hl-pink'>{rec_str}</span>"
+    else:
+        rec_html = f"<b>{rec_str}</b>"
+    bullets.append(f"Récord en los últimos {n} oficiales: {rec_html}.")
+
+    if st_eq["home_n"] > 0:
+        if st_eq["home_inv"] / st_eq["home_n"] >= 0.8:
+            bullets.append(f"En casa: <span class='hl-yellow'>{st_eq['home_w']} ganados ({st_eq['home_inv']}/{st_eq['home_n']} sin perder)</span>.")
+        else:
+            bullets.append(f"En casa: {st_eq['home_w']} de {st_eq['home_n']} ganados.")
+    if st_eq["away_n"] > 0:
+        if st_eq["away_inv"] / st_eq["away_n"] >= 0.75:
+            bullets.append(f"De visita: <span class='hl-yellow'>{st_eq['away_w']} ganados ({st_eq['away_inv']}/{st_eq['away_n']} sin perder)</span>.")
+        else:
+            bullets.append(f"De visita: {st_eq['away_w']} de {st_eq['away_n']} ganados.")
+
+    bullets.append(f"{st_eq['over_cnt']} de {n} pasaron de {linea_tot:.1f} goles ({st_eq['over15_cnt']}/{n} con 2+ goles).")
+    if st_eq["btts_cnt"] >= 6:
+        bullets.append(f"<span class='hl-yellow'>Ambos anotaron en {st_eq['btts_cnt']} de {n}</span> partidos.")
+    if st_eq["anoto_2m"] >= 6:
+        bullets.append(f"<span class='hl-green'>Anotó 2 o más goles en {st_eq['anoto_2m']} de {n}</span>.")
+    if st_eq["arco_0"] >= 4:
+        bullets.append(f"<span class='hl-green'>Dejó su portería en cero en {st_eq['arco_0']} de {n}</span>.")
+
+    dl3 = st_eq["gf_l3"] - st_eq["gf_avg"]
+    if dl3 >= 0.5:
+        bullets.append(f"Ofensiva <span class='hl-yellow'>en alza</span>: {st_eq['gf_l3']:.1f} goles en los últimos 3 contra {st_eq['gf_avg']:.1f} de promedio.")
+    elif dl3 <= -0.5:
+        bullets.append(f"Ofensiva <span class='hl-pink'>a la baja</span>: {st_eq['gf_l3']:.1f} goles en los últimos 3 contra {st_eq['gf_avg']:.1f} de promedio.")
+    bullets.append(f"Promedio: anota <b>{st_eq['gf_avg']:.2f}</b> y permite <b>{st_eq['ga_avg']:.2f}</b> goles.")
+
+    rows_html = []
+    for i, g in enumerate(logs_eq):
+        jl = "Último" if i == 0 else f"Hace {i + 1}"
+        rb = "<span class='badge-g'>G</span>" if g["res"] == "G" else ("<span class='badge-e'>E</span>" if g["res"] == "E" else "<span class='badge-p'>P</span>")
+        dc = f"<span class='badge-y'>{g['dif']:+d}</span>" if abs(g["dif"]) <= 1 else f"{g['dif']:+d}"
+        tc = f"<span class='badge-y'>{g['tot']}</span>" if g["tot"] > linea_tot else f"{g['tot']}"
+        rows_html.append(f"<tr><td>{jl}</td><td>{g['rival_txt']}</td><td>{rb}</td><td>{g['gf']}-{g['ga']}</td><td>{dc}</td><td>{tc}</td></tr>")
+
+    rol_txt = "Local" if es_h_sel else "Visita"
+    bullets_html = "".join(f"<div class='lib-bullet'>✎ {b}</div>" for b in bullets)
+    tabla_html = "".join(rows_html)
+
+    return (
+        f"<div class='libreta-card'>"
+        f"<div class='lib-title'>📒 Libreta · {h_info['name']} vs {a_info['name']}</div>"
+        f"<div class='lib-sub'>Últimos {n} partidos oficiales reales de cada club. Línea total usada: {linea_tot:.1f} goles.</div>"
+        f"<div class='lib-repeat'><div class='lib-repeat-hdr'>Lo que se repite en este partido</div>{pat_html}</div>"
+        f"<div class='lib-team-hdr'><div class='lib-avatar'>{eq_info['abbr'] or eq_info['name'][:3].upper()}</div>"
+        f"<div><div class='lib-team-name'>{eq_info['full'] or eq_info['name']}</div>"
+        f"<div class='lib-sub' style='margin:0;'>{rol_txt} · últimos {n} partidos oficiales</div></div></div>"
+        f"{bullets_html}"
+        f"<div class='lib-legend'><span class='hl-yellow'>amarillo</span> = patrón / pasa {linea_tot:.1f} goles / partido cerrado (≤1 gol) &nbsp; "
+        f"<span class='hl-green'>verde</span> = racha positiva &nbsp; <span class='hl-pink'>rosa</span> = racha negativa</div>"
+        f"<table class='lib-table'><thead><tr><th>Juego</th><th>Rival</th><th>Res.</th><th>Marcador</th><th>Dif.</th><th>Total</th></tr></thead>"
+        f"<tbody>{tabla_html}"
+        f"<tr class='lib-foot-row'><td colspan='3'>SUMA {n} juegos</td><td>{st_eq['gf_sum']}-{st_eq['ga_sum']}</td><td>{st_eq['dif_sum']:+d}</td><td>{st_eq['tot_sum']}</td></tr>"
+        f"<tr><td colspan='3' style='color:#c7bfb3;'>Promedio por juego</td><td>{st_eq['gf_avg']:.2f}-{st_eq['ga_avg']:.2f}</td><td>{st_eq['dif_avg']:+.2f}</td><td>{st_eq['tot_avg']:.2f}</td></tr>"
+        f"</tbody></table><div class='lib-note'>Resultados reales oficiales anteriores a la fecha seleccionada. Son tendencias, no garantías: úsalas junto con alineaciones y cuota justa.</div></div>"
+    )
+
+
+def evaluar_pick_ucl(m, j):
+    if not j["terminado"] or j["home"]["score"] is None or j["away"]["score"] is None:
+        return None, None
+    hs, as_ = int(j["home"]["score"]), int(j["away"]["score"])
+    marc = f"{j['home']['name']} {hs}-{as_} {j['away']['name']}"
+    k, v = m.get("eval_key", ""), m.get("eval_val", 0.0)
+
+    if k == "1": ok = hs > as_
+    elif k == "X": ok = hs == as_
+    elif k == "2": ok = as_ > hs
+    elif k == "1X": ok = hs >= as_
+    elif k == "X2": ok = as_ >= hs
+    elif k == "dnb_h":
+        return ("⚪ PUSH" if hs == as_ else ("✅ GANADA" if hs > as_ else "❌ PERDIDA")), marc
+    elif k == "dnb_a":
+        return ("⚪ PUSH" if hs == as_ else ("✅ GANADA" if as_ > hs else "❌ PERDIDA")), marc
+    elif k == "over_tot": ok = (hs + as_) > float(v)
+    elif k == "under_tot": ok = (hs + as_) < float(v)
+    elif k == "btts_si": ok = (hs >= 1 and as_ >= 1)
+    elif k == "btts_no": ok = (hs == 0 or as_ == 0)
+    elif k == "h_over": ok = hs > float(v)
+    elif k == "h_under": ok = hs < float(v)
+    elif k == "a_over": ok = as_ > float(v)
+    elif k == "a_under": ok = as_ < float(v)
+    elif k == "sp_h": ok = (hs - as_ + float(v)) > 0
+    elif k == "sp_a": ok = (as_ - hs + float(v)) > 0
+    elif k == "combo":
+        lado, dir_g, ln_g = v
+        ok_l = (hs >= as_) if lado == "1X" else (as_ >= hs)
+        ok_g = ((hs + as_) > ln_g) if dir_g == "Over" else ((hs + as_) < ln_g)
+        ok = ok_l and ok_g
+    else:
+        return None, marc
+    return ("✅ GANADA" if ok else "❌ PERDIDA"), marc
+
+
+def evaluar_sgp_ucl(sgp_legs, j):
+    if not j["terminado"] or j["home"]["score"] is None or j["away"]["score"] is None:
+        return None
+    hs, as_ = int(j["home"]["score"]), int(j["away"]["score"])
+    ok_all = all(lg["fn"](hs, as_) for lg in sgp_legs)
+    return "✅ SGP GANADO" if ok_all else "❌ SGP PERDIDO"
+
+
+# --- ESTADO DEL BOLETO CHAMPIONS ---
+if "ucl_boleto" not in st.session_state:
+    st.session_state["ucl_boleto"] = []
+
+hoy_mx = (datetime.utcnow() - timedelta(hours=6)).date()
+hoy_str = hoy_mx.strftime("%Y-%m-%d")
+fechas_ucl = detectar_fechas_champions(hoy_str)
+
+# Elegir fecha default inteligente: próxima jornada si existe pronto, si no la más reciente para auditar
+fecha_default = hoy_str
+if fechas_ucl:
+    futuras = [f for f in fechas_ucl if f >= hoy_str]
+    pasadas = [f for f in fechas_ucl if f < hoy_str]
+    if futuras and (datetime.strptime(futuras[0], "%Y-%m-%d").date() - hoy_mx).days <= 14:
+        fecha_default = futuras[0]
+    elif pasadas:
+        fecha_default = pasadas[-1]
+    elif futuras:
+        fecha_default = futuras[0]
 
 with st.sidebar:
-    st.header("Jornada y Estilo")
-    fecha_sel = st.date_input(
-        "Fecha de Champions (Hoy o Ayer para auditar)",
-        value=fecha_default,
-        min_value=hoy_mx - timedelta(days=90),
-        max_value=hoy_mx + timedelta(days=60),
-    )
-    fecha_str = fecha_sel.strftime("%Y-%m-%d")
-    es_pasada = (fecha_sel < hoy_mx)
+    st.header("Configuración Champions")
+    if fechas_ucl:
+        idx_f = fechas_ucl.index(fecha_default) if fecha_default in fechas_ucl else len(fechas_ucl) - 1
+        fecha_str = st.selectbox(
+            "Jornada de Champions",
+            fechas_ucl,
+            index=idx_f,
+            format_func=lambda f: f"{f} (HOY)" if f == hoy_str else (f"{f} (Pasada - Auditar)" if f < hoy_str else f"{f} (Próxima)")
+        )
+    else:
+        fecha_sel = st.date_input("Fecha de Champions", value=hoy_mx)
+        fecha_str = fecha_sel.strftime("%Y-%m-%d")
 
-    perfil_lineas = st.radio(
-        "Estilo de líneas",
-        ["Normal de Casa (Estándar)", "Ratonero Realista (Más seguro)"],
+    es_pasada = (fecha_str < hoy_str)
+    modo_pick = st.radio(
+        "Estrategia IA",
+        ["Alta Probabilidad (72%–84% real)", "Normal de Casa (50%–70%)"],
         index=0,
     )
+    es_alta_prob = modo_pick.startswith("Alta Probabilidad")
+    num_patas_auto = st.slider("Patas en Parlay Automático", 2, 5, 3)
+    patas_sgp = st.radio("Patas en Parlay por Partido (SGP)", [2, 3], index=1, horizontal=True)
+    bank_total = st.number_input("Tu Bankroll ($ MXN)", min_value=100, value=1000, step=100)
 
-if aviso_fecha and fecha_sel == fecha_default:
-    st.info(aviso_fecha)
-
-df_raw, juegos_dia, vistas_partido, espn_cnt = generar_modelo_ucl(fecha_str, perfil_lineas)
-
-if not juegos_dia:
-    st.warning(f"No hay partidos de Champions League programados el **{fecha_str}**. Prueba cambiar la fecha en la barra lateral (ej. martes o miércoles de jornada).")
-    st.stop()
-
-hay_pendientes = (not df_raw.empty) and bool((~df_raw["Terminado"]).any())
-
-with st.sidebar:
-    st.divider()
-    st.header("Seleccionar Partido")
-    ocultar_fin = st.checkbox("Ocultar juegos finalizados", value=(not es_pasada) and hay_pendientes)
-    df_menu = df_raw[~df_raw["Terminado"]] if (not df_raw.empty and ocultar_fin) else df_raw
-    if df_menu.empty:
-        df_menu = df_raw
-
-    lista_p = list(dict.fromkeys(df_menu["Partido_Filtro"].tolist())) if not df_menu.empty else []
-    partido_sel = st.selectbox("Enfoque de análisis", ["Todos los partidos del día"] + lista_p, index=0)
-    es_un_partido = (partido_sel != "Todos los partidos del día")
-
-    st.divider()
-    st.header("Mercados Champions (8)")
-    mercados_sel = st.multiselect("Incluir en el Parlay IA:", MERCADOS_UCL, default=MERCADOS_UCL)
-
-    st.divider()
-    st.header("Configurar Parlay IA")
-    num_patas = st.slider("Número de patas", 2, 6, 3)
-    diversificar = st.checkbox("Variar mercados en el parlay", value=True)
-    evitar_mismo_juego = False if es_un_partido else st.checkbox("Evitar repetir partido (1 pata por juego)", value=True)
-
-    st.divider()
-    st.header("Calculadora y Momios")
-    formato_momio = st.radio("Formato de momios", ["Decimal (x)", "Americano (+/-)"], index=0)
-    monto_apuesta = st.number_input("Monto a jugar ($ MXN)", min_value=10, value=100, step=50)
-    odds_api_key = st.text_input(
-        "The Odds API Key (Opcional)",
-        value=api_key_secret,
-        type="password",
-        help="Sin clave ya tienes ESPN en vivo + editor manual. Con clave gratis jala 1x2, Totales y BTTS en vivo."
-    )
-
-    st.divider()
-    if st.button("Refrescar Datos Champions"):
+    if st.button("Actualizar datos Champions"):
         st.cache_data.clear()
         st.rerun()
 
-df_trabajo = df_raw[~df_raw["Terminado"]].copy() if ocultar_fin else df_raw.copy()
-if df_trabajo.empty:
-    df_trabajo = df_raw.copy()
-if es_un_partido:
-    df_trabajo = df_trabajo[df_trabajo["Partido_Filtro"] == partido_sel].copy()
-df_picks = df_trabajo[df_trabajo["Mercado"].isin(mercados_sel)].copy()
+    st.divider()
+    st.subheader(f"🧾 Tu Boleto Champions ({len(st.session_state['ucl_boleto'])})")
+    if st.session_state["ucl_boleto"]:
+        pt, ct = 1.0, 1.0
+        for bi, b in enumerate(st.session_state["ucl_boleto"]):
+            pt *= (b["prob"] / 100.0)
+            ct *= b["cuota"]
+            st.caption(f"**{bi+1}. {b['partido']}**  \n{b['pick']} ({b['prob']:.1f}% @ `{b['cuota']:.2f}x`)")
+        ev_b = ((pt * ct) - 1.0) * 100.0
+        ks_b = kelly_pct_bank(pt * 100, ct)
+        st.metric("Cuota Parlay", f"{ct:.2f}x", delta=f"Prob real: {pt*100:.1f}%")
+        st.metric("Valor (+EV)", f"{ev_b:+.1f}%", delta=f"Sugerido: ${bank_total * ks_b / 100:,.0f} MXN" if ks_b > 0 else "Cuota justa/cara")
+        if st.button("Limpiar boleto Champions"):
+            st.session_state["ucl_boleto"] = []
+            st.rerun()
+    else:
+        st.caption("Usa `＋`, `＋ Boleto SGP` o `Pasar Parlay al Boleto` para armar tu ticket.")
 
-badge_espn = f" · Momios ESPN en vivo: {espn_cnt} juego(s)" if espn_cnt > 0 else ""
-st.caption(f"Fecha: **{fecha_str}** · Partidos Champions: **{len(juegos_dia)}** · Estilo: **{perfil_lineas}**{badge_espn}")
-
-if df_picks.empty:
-    st.warning("No quedaron picks con los mercados seleccionados.")
+# --- CARGA DE JORNADA, STANDINGS Y L10 REAL ---
+juegos_dia = obtener_partidos_ucl(fecha_str)
+if not juegos_dia:
+    st.warning(f"No hay partidos de UEFA Champions League para el **{fecha_str}**. Elige otra jornada en la barra lateral.")
     st.stop()
 
-# --- SECCIÓN 1: PARLAY AUTOMÁTICO CHAMPIONS ---
-hay_pend_p = bool((df_picks["Resultado"] == "⏳ Pendiente").any())
-st.subheader(
-    f"Parlay Recomendado por la IA · Champions ({fecha_str})"
-    if hay_pend_p else f"Auditoría del Parlay IA · Champions ({fecha_str})"
-)
-
-parlay_ia = armar_parlay_ucl(df_picks, num_patas, evitar_mismo_juego, diversificar)
-
-if hay_pend_p:
-    if odds_api_key:
-        if st.button("Jalar momios reales Champions (The Odds API)"):
-            picks_clv = tuple(
-                (r["_hn"], r["_an"], r["Mercado"], r["_opc_eval"], float(r["_linea_num"]))
-                for _, r in parlay_ia.iterrows()
-                if r["Resultado"] == "⏳ Pendiente"
-            )
-            res_v, rest, err_a = consultar_the_odds_api_ucl(odds_api_key, picks_clv)
-            if err_a:
-                st.error(err_a)
-            else:
-                st.session_state["ucl_odds_cache"] = res_v
-                st.session_state["ucl_odds_ver"] += 1
-                msg_r = f" (Créditos restantes: {rest})" if rest is not None else ""
-                st.success(f"Se cargaron {len(res_v)} momio(s) reales{msg_r}.")
-    else:
-        st.caption("Ajusta cualquier línea o multiplicador (`x`) que veas en **Draftea o Caliente** y la IA recalcula al instante la probabilidad real y ventaja (+EV).")
-
-odds_cache = st.session_state.get("ucl_odds_cache", {})
-ver = st.session_state.get("ucl_odds_ver", 0)
-
-prob_conjunta, cuota_parlay, cuota_efectiva = 1.0, 1.0, 1.0
-ganadas_p, perdidas_p, anuladas_p, pendientes_p = 0, 0, 0, 0
-
-for idx, (_, r) in enumerate(parlay_ia.iterrows()):
-    res_pata = r["Resultado"]
-    es_pend = res_pata.startswith("⏳")
-
-    info_api = odds_cache.get((r["_hn"], r["_an"], r["Mercado"])) if es_pend else None
-    dec_default = float(info_api["decimal"]) if info_api else float(r["Momio_Ref_Dec"])
-    fuente_lbl = f"En vivo ({info_api['fuente']})" if info_api else r["Fuente_Ref"]
-    ln_default = float(info_api["linea"]) if (info_api and info_api["linea"] is not None) else float(r["_linea_num"])
-
-    c1, c2, c3, c4 = st.columns([3.1, 1.4, 1.5, 1.8])
-
-    with c2:
-        if es_pend and r["_dist_tipo"] in ("total", "team_total", "spread", "combo"):
-            lbl_ln = (
-                "Hándicap" if r["_dist_tipo"] == "spread"
-                else (f"Goles ({r['_dir']})" if r["_dist_tipo"] in ("total", "team_total", "combo") else "Línea")
-            )
-            ln_edit = st.number_input(
-                lbl_ln, value=float(ln_default), step=float(r["_step_edit"]),
-                format="%.1f", key=f"ucl_ln_v{ver}_{fecha_str}_{perfil_lineas}_{idx}_{r['Partido']}_{r['Mercado']}"
-            )
-            prob_actual = recalcular_prob_ucl(r, ln_edit)
-            if r["_dist_tipo"] == "spread":
-                eq_s = r["_hn"] if r["_es_home"] else r["_an"]
-                sel_mostrar = f"{eq_s} {ln_edit:+.1f}"
-            elif r["_dist_tipo"] == "total":
-                fl = "↑" if r["_dir"] == "Over" else "↓"
-                sel_mostrar = f"{fl} {ln_edit:.1f} goles ({r['_dir']})"
-            elif r["_dist_tipo"] == "team_total":
-                eq_e = r["_hn"] if r["_es_home"] else r["_an"]
-                fl = "↑" if r["_dir"] == "Over" else "↓"
-                sel_mostrar = f"{eq_e} {fl} {ln_edit:.1f} goles ({r['_dir']})"
-            else:
-                eq_f = r["_hn"] if r["_lado"] == "1X" else r["_an"]
-                fl = "↑" if r["_dir"] == "Over" else "↓"
-                sel_mostrar = f"{eq_f} ({r['_lado']}) y {fl} {ln_edit:.1f} goles"
-        else:
-            prob_actual = float(r["Prob_IA_%"])
-            sel_mostrar = r["Seleccion"]
-        st.metric("Prob. IA", f"{prob_actual:.1f}%")
-
-    with c1:
-        st.markdown(f"**{idx + 1}. `{r['Mercado']}` · {sel_mostrar}**")
-        st.caption(f"{r['Partido']} ({r['Hora_CST']}) · {r['Referencia']} · Fuente: {fuente_lbl}")
-
-    with c3:
-        if formato_momio == "Decimal (x)":
-            cuota_dec = st.number_input(
-                "Momio casa (x)", min_value=1.01, max_value=25.0, value=dec_default,
-                step=0.01, format="%.2f",
-                key=f"ucl_dec_v{ver}_{fecha_str}_{perfil_lineas}_{idx}_{r['Partido']}_{r['Mercado']}"
-            )
-        else:
-            m_us = st.number_input(
-                "Momio casa", value=int(dec_a_americano(dec_default)), step=10,
-                key=f"ucl_us_v{ver}_{fecha_str}_{perfil_lineas}_{idx}_{r['Partido']}_{r['Mercado']}"
-            )
-            cuota_dec = americano_a_dec(m_us) or dec_default
-
-    with c4:
-        prob_ia = prob_actual / 100.0
-        if es_pend:
-            ev_ind = ((prob_ia * cuota_dec) - 1) * 100
-            st.metric("Valor (+EV)", f"{ev_ind:+.1f}%", delta="BUEN VALOR" if ev_ind >= 0 else "CARA", delta_color="normal" if ev_ind >= 0 else "inverse")
-        else:
-            col_d = "normal" if "GANADA" in res_pata else ("inverse" if "PERDIDA" in res_pata else "off")
-            st.metric("Resultado Real", r["Dato_Real"], delta=res_pata, delta_color=col_d)
-
-    prob_conjunta *= prob_ia
-    cuota_parlay *= cuota_dec
-    if "GANADA" in res_pata:
-        ganadas_p += 1
-        cuota_efectiva *= cuota_dec
-    elif "PERDIDA" in res_pata:
-        perdidas_p += 1
-    elif "PUSH" in res_pata:
-        anuladas_p += 1
-    else:
-        pendientes_p += 1
-        cuota_efectiva *= cuota_dec
-
-st.divider()
-ev_total = ((prob_conjunta * cuota_parlay) - 1) * 100
-cobro_est = monto_apuesta * cuota_parlay
-
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("Multiplicador Parlay", f"{cuota_parlay:.2f}x", delta=f"US {dec_a_americano(cuota_parlay):+d}", delta_color="off")
-m2.metric("Prob. Real Acierto", f"{prob_conjunta * 100:.1f}%")
-
-if perdidas_p > 0:
-    m3.metric("Balance Simulado", f"-${monto_apuesta:,.2f} MXN", delta=f"Patas: {ganadas_p}/{len(parlay_ia)} ganadas", delta_color="inverse")
-    m4.metric("Estado Ticket", "❌ PERDIDO", delta=f"{perdidas_p} fallada(s)", delta_color="inverse")
-elif pendientes_p == 0 and ganadas_p > 0:
-    cobro_r = monto_apuesta * cuota_efectiva
-    nota_v = f" ({anuladas_p} anulada)" if anuladas_p > 0 else ""
-    m3.metric("Cobro Real Simulado", f"${cobro_r:,.2f} MXN", delta=f"+${cobro_r - monto_apuesta:,.2f} MXN{nota_v}", delta_color="normal")
-    m4.metric("Estado Ticket", "✅ PARLAY GANADO", delta=f"{ganadas_p}/{len(parlay_ia) - anuladas_p} acertadas", delta_color="normal")
+st_id, st_nom = obtener_standings_ucl()
+if st_id:
+    tot_gf = sum(v["gf"] for v in st_id.values())
+    tot_gp = max(1.0, sum(v["gp"] for v in st_id.values()))
+    liga_gf = float(np.clip(tot_gf / tot_gp, 1.30, 1.85))
 else:
-    m3.metric("Cobro Estimado", f"${cobro_est:,.2f} MXN", delta=f"Ganancia: +${cobro_est - monto_apuesta:,.2f}", delta_color="off")
-    if ganadas_p > 0:
-        m4.metric("Estado Ticket", "⏳ VIVO", delta=f"{ganadas_p} ganada(s), {pendientes_p} pendiente(s)", delta_color="off")
-    else:
-        umbral = 0.25 if perfil_lineas.startswith("Normal") else 0.40
-        m4.metric("Veredicto IA", "JUGAR" if (prob_conjunta >= umbral and ev_total >= -3.0) else "REVISAR MOMIOS", delta=f"EV: {ev_total:+.1f}%")
+    liga_gf = 1.56
 
-# --- SECCIÓN 2: VISTA ESPEJO COMPLETA POR PARTIDO ---
-st.divider()
-st.subheader("Vista Completa de Mercados por Partido (Champions)")
+ids_unicos = tuple(sorted({j["home"]["id"] for j in juegos_dia if j["home"]["id"]} | {j["away"]["id"] for j in juegos_dia if j["away"]["id"]}))
+l10_map = cargar_l10_clubes(ids_unicos, fecha_str)
 
-juegos_vista = list(vistas_partido.keys())
-idx_v = juegos_vista.index(partido_sel) if partido_sel in juegos_vista else 0
-jv_sel = st.selectbox("Elige un partido para ver sus probabilidades y momios mínimos +EV:", juegos_vista, index=idx_v)
 
-if jv_sel in vistas_partido:
-    vp = vistas_partido[jv_sel]
-    hn, an, mat = vp["home"], vp["away"], vp["mat"]
-    st.caption(
-        f"**{hn} vs {an}** · Tabla Champions: **{hn} (#{vp['sh']['rank']}, {vp['sh']['rec']})** vs "
-        f"**{an} (#{vp['sa']['rank']}, {vp['sa']['rec']})** · "
-        f"Goles proyectados: **{hn} {mat['exp_h']:.2f} - {mat['exp_a']:.2f} {an}** (Total: **{mat['exp_tot']:.2f}**)"
-    )
+def buscar_st(info_eq):
+    s = st_id.get(info_eq["id"]) or st_nom.get(norm_txt(info_eq["full"])) or st_nom.get(norm_txt(info_eq["name"]))
+    return dict(s) if s else {"gp": 0.0, "gf": 0.0, "ga": 0.0, "pts": 0, "rank": 18, "rec": "Sin tabla"}
 
-    def fila_ucl(sec, opc, prob):
-        p = round(prob * 100.0, 1)
-        return {"Mercado": sec, "Opción": opc, "Prob. IA (%)": p, "Momio Mínimo +EV (x)": f"{round(100.0 / max(1.0, p), 2):.2f}x"}
 
-    filas_esp = [
-        fila_ucl("1. 1x2 (90 min)", f"{hn} (Local)", mat["p_home"]),
-        fila_ucl("1. 1x2 (90 min)", "Empate", mat["p_draw"]),
-        fila_ucl("1. 1x2 (90 min)", f"{an} (Visita)", mat["p_away"]),
-        fila_ucl("2. Doble Oportunidad", f"{hn} o Empate (1X)", mat["p_1x"]),
-        fila_ucl("2. Doble Oportunidad", f"{an} o Empate (X2)", mat["p_x2"]),
-        fila_ucl("3. Empate No Acción (DNB)", f"{hn} DNB (sin empate)", mat["p_dnb_home"]),
-        fila_ucl("3. Empate No Acción (DNB)", f"{an} DNB (sin empate)", mat["p_dnb_away"]),
-        fila_ucl("4. Goles Totales", "↑ 1.5 goles (Over)", prob_ou(mat["dist_tot"], "Over", 1.5)),
-        fila_ucl("4. Goles Totales", "↑ 2.5 goles (Over)", prob_ou(mat["dist_tot"], "Over", 2.5)),
-        fila_ucl("4. Goles Totales", "↓ 3.5 goles (Under)", prob_ou(mat["dist_tot"], "Under", 3.5)),
-        fila_ucl("5. Ambos Anotan (BTTS)", "SÍ", mat["p_btts_si"]),
-        fila_ucl("5. Ambos Anotan (BTTS)", "NO", mat["p_btts_no"]),
-        fila_ucl(f"6. Goles {hn}", f"{hn} ↑ 0.5 / ↑ 1.5", prob_ou(mat["dist_h"], "Over", 1.5)),
-        fila_ucl(f"6. Goles {an}", f"{an} ↑ 0.5 / ↑ 1.5", prob_ou(mat["dist_a"], "Over", 1.5)),
-        fila_ucl("7. Combo Seguro", f"{hn} (1X) y ↑ 1.5 goles", prob_combo(mat, "1X", "Over", 1.5)),
-        fila_ucl("7. Combo Seguro", f"{an} (X2) y ↑ 1.5 goles", prob_combo(mat, "X2", "Over", 1.5)),
+# --- PROCESAR CADA PARTIDO DE CHAMPIONS ---
+partidos_analizados = []
+candidatos_parlay = []
+
+for j in juegos_dia:
+    h_eq, a_eq = j["home"], j["away"]
+    hn, an = h_eq["name"], a_eq["name"]
+    sh, sa = buscar_st(h_eq), buscar_st(a_eq)
+
+    # Auditoría limpia: descontar goles de este mismo juego si ya terminó hace pocos días
+    f_dt = datetime.strptime(fecha_str, "%Y-%m-%d").date()
+    if j["terminado"] and f_dt >= (hoy_mx - timedelta(days=10)) and h_eq["score"] is not None and a_eq["score"] is not None:
+        if sh["gp"] >= 1:
+            sh["gf"] = max(0.0, sh["gf"] - h_eq["score"])
+            sh["ga"] = max(0.0, sh["ga"] - a_eq["score"])
+            sh["gp"] = max(0.0, sh["gp"] - 1.0)
+        if sa["gp"] >= 1:
+            sa["gf"] = max(0.0, sa["gf"] - a_eq["score"])
+            sa["ga"] = max(0.0, sa["ga"] - h_eq["score"])
+            sa["gp"] = max(0.0, sa["gp"] - 1.0)
+
+    logs_h = l10_map.get(h_eq["id"], [])
+    logs_a = l10_map.get(a_eq["id"], [])
+    lh = analizar_libreta_ucl(logs_h, 2.5)
+    la = analizar_libreta_ucl(logs_a, 2.5)
+
+    # Suavizado Bayesiano Champions + mezcla con forma oficial L10 (35%)
+    k_pr = 4.0
+    h_att_ucl = (sh["gf"] + k_pr * liga_gf) / (sh["gp"] + k_pr)
+    h_def_ucl = (sh["ga"] + k_pr * liga_gf) / (sh["gp"] + k_pr)
+    a_att_ucl = (sa["gf"] + k_pr * liga_gf) / (sa["gp"] + k_pr)
+    a_def_ucl = (sa["ga"] + k_pr * liga_gf) / (sa["gp"] + k_pr)
+
+    h_att = 0.65 * h_att_ucl + 0.35 * (lh["gf_avg"] if lh else h_att_ucl)
+    h_def = 0.65 * h_def_ucl + 0.35 * (lh["ga_avg"] if lh else h_def_ucl)
+    a_att = 0.65 * a_att_ucl + 0.35 * (la["gf_avg"] if la else a_att_ucl)
+    a_def = 0.65 * a_def_ucl + 0.35 * (la["ga_avg"] if la else a_def_ucl)
+
+    lam_h = (h_att * a_def) / liga_gf * 1.12
+    lam_a = (a_att * h_def) / liga_gf * 0.90
+
+    ppg_h = (sh["pts"] / max(1.0, sh["gp"])) if sh["gp"] > 0 else 1.4
+    ppg_a = (sa["pts"] / max(1.0, sa["gp"])) if sa["gp"] > 0 else 1.4
+    diff_ppg = float(np.clip((ppg_h - ppg_a) * 0.06, -0.14, 0.14))
+    lam_h *= (1.0 + diff_ppg)
+    lam_a *= (1.0 - diff_ppg)
+
+    fuente_odds = "Modelo IA Champions"
+    if j["home_ml"] or j["over_under"]:
+        fuente_odds = f"En vivo ({j['fuente_odds'] or 'ESPN'})"
+        if j["over_under"]:
+            tot_raw = lam_h + lam_a
+            if tot_raw > 0:
+                fac = (0.70 * tot_raw + 0.30 * float(j["over_under"])) / tot_raw
+                lam_h *= fac
+                lam_a *= fac
+
+    lam_h = float(np.clip(lam_h, 0.45, 3.5))
+    lam_a = float(np.clip(lam_a, 0.35, 3.1))
+    mat = construir_matriz_ucl(lam_h, lam_a)
+    pc = mat["p_cond"]
+
+    fav_h = mat["p_h"] >= mat["p_a"]
+    fav_n, dog_n = (hn, an) if fav_h else (an, hn)
+    lado_fav = "1X" if fav_h else "X2"
+
+    p_o25 = pc(lambda h, a: (h + a) >= 3)
+    p_u25 = round(100.0 - p_o25, 1)
+    p_o15 = pc(lambda h, a: (h + a) >= 2)
+    p_u35 = pc(lambda h, a: (h + a) <= 3)
+    p_h_o15 = pc(lambda h, a: h >= 2)
+    p_a_o15 = pc(lambda h, a: a >= 2)
+    p_h_o05 = pc(lambda h, a: h >= 1)
+    p_a_o05 = pc(lambda h, a: a >= 1)
+    p_sp_fav_m15 = pc(lambda h, a: (h - a) >= 2 if fav_h else (a - h) >= 2)
+    p_combo_o15 = pc(lambda h, a: ((h >= a) if fav_h else (a >= h)) and (h + a) >= 2)
+
+    mercados_main = [
+        {"label": f"{hn} gana (1)", "prob": mat["p_h"], "cuota_est": j["home_ml"] or momio_realista_casa(mat["p_h"], "main"), "eval_key": "1", "eval_val": 0},
+        {"label": "Empate (X)", "prob": mat["p_d"], "cuota_est": j["draw_ml"] or momio_realista_casa(mat["p_d"], "main"), "eval_key": "X", "eval_val": 0},
+        {"label": f"{an} gana (2)", "prob": mat["p_a"], "cuota_est": j["away_ml"] or momio_realista_casa(mat["p_a"], "main"), "eval_key": "2", "eval_val": 0},
+        {"label": f"{hn} o Empate (1X)", "prob": mat["p_1x"], "cuota_est": momio_realista_casa(mat["p_1x"], "alt"), "eval_key": "1X", "eval_val": 0},
+        {"label": f"{an} o Empate (X2)", "prob": mat["p_x2"], "cuota_est": momio_realista_casa(mat["p_x2"], "alt"), "eval_key": "X2", "eval_val": 0},
+        {"label": "Over 2.5 goles", "prob": p_o25, "cuota_est": momio_realista_casa(p_o25, "main"), "eval_key": "over_tot", "eval_val": 2.5},
+        {"label": "Under 2.5 goles", "prob": p_u25, "cuota_est": momio_realista_casa(p_u25, "main"), "eval_key": "under_tot", "eval_val": 2.5},
+        {"label": "Ambos anotan: SÍ (BTTS)", "prob": mat["p_btts_si"], "cuota_est": momio_realista_casa(mat["p_btts_si"], "main"), "eval_key": "btts_si", "eval_val": 0},
     ]
-    st.dataframe(pd.DataFrame(filas_esp), use_container_width=True, hide_index=True)
 
-# --- SECCIÓN 3: AUDITORÍA Y TABLA GENERAL ---
-df_cal = df_picks[df_picks["Resultado"].isin(["✅ GANADA", "❌ PERDIDA"])].copy()
-if not df_cal.empty:
-    st.divider()
-    st.subheader(f"Efectividad Real de la IA · Champions ({fecha_str})")
-    df_cal["_ok"] = (df_cal["Resultado"] == "✅ GANADA").astype(int)
-    aciertos, tot_eval = int(df_cal["_ok"].sum()), len(df_cal)
-    pct_real = aciertos / tot_eval * 100
-    pct_esp = df_cal["Prob_IA_%"].mean()
+    mercados_extra = [
+        {"label": f"{hn} Empate No Acción (DNB)", "prob": mat["p_dnb_h"], "cuota_est": momio_realista_casa(mat["p_dnb_h"], "alt"), "eval_key": "dnb_h", "eval_val": 0, "tag": "EMPATE ANULA (DNB)"},
+        {"label": f"{an} Empate No Acción (DNB)", "prob": mat["p_dnb_a"], "cuota_est": momio_realista_casa(mat["p_dnb_a"], "alt"), "eval_key": "dnb_a", "eval_val": 0, "tag": "EMPATE ANULA (DNB)"},
+        {"label": "Over 1.5 goles (Alt)", "prob": p_o15, "cuota_est": momio_realista_casa(p_o15, "alt"), "eval_key": "over_tot", "eval_val": 1.5, "tag": "ALTA PROB · TOTAL ALT"},
+        {"label": "Under 3.5 goles (Alt)", "prob": p_u35, "cuota_est": momio_realista_casa(p_u35, "alt"), "eval_key": "under_tot", "eval_val": 3.5, "tag": "ALTA PROB · UNDER ALT"},
+        {"label": "Ambos anotan: NO", "prob": mat["p_btts_no"], "cuota_est": momio_realista_casa(mat["p_btts_no"], "main"), "eval_key": "btts_no", "eval_val": 0, "tag": "AMBOS ANOTAN"},
+        {"label": f"{hn} ↑ 0.5 goles (Anota)", "prob": p_h_o05, "cuota_est": momio_realista_casa(p_h_o05, "alt"), "eval_key": "h_over", "eval_val": 0.5, "tag": "GOLES EQUIPO"},
+        {"label": f"{an} ↑ 0.5 goles (Anota)", "prob": p_a_o05, "cuota_est": momio_realista_casa(p_a_o05, "alt"), "eval_key": "a_over", "eval_val": 0.5, "tag": "GOLES EQUIPO"},
+        {"label": f"{hn} ↑ 1.5 goles", "prob": p_h_o15, "cuota_est": momio_realista_casa(p_h_o15, "main"), "eval_key": "h_over", "eval_val": 1.5, "tag": "GOLES EQUIPO"},
+        {"label": f"{an} ↑ 1.5 goles", "prob": p_a_o15, "cuota_est": momio_realista_casa(p_a_o15, "main"), "eval_key": "a_over", "eval_val": 1.5, "tag": "GOLES EQUIPO"},
+        {"label": f"{fav_n} -1.5 (Hándicap)", "prob": p_sp_fav_m15, "cuota_est": momio_realista_casa(p_sp_fav_m15, "main"), "eval_key": "sp_h" if fav_h else "sp_a", "eval_val": -1.5, "tag": "HÁNDICAP"},
+        {"label": f"{fav_n} ({lado_fav}) y ↑ 1.5 goles", "prob": p_combo_o15, "cuota_est": momio_realista_casa(p_combo_o15, "sgp"), "eval_key": "combo", "eval_val": (lado_fav, "Over", 1.5), "tag": "COMBO SEGURO"},
+    ]
 
-    k1, k2, k3 = st.columns(3)
-    k1.metric("Picks Evaluados", f"{aciertos} / {tot_eval}")
-    k2.metric("Acierto Real IA", f"{pct_real:.1f}%", delta=f"{pct_real - pct_esp:+.1f}% vs esperado")
-    k3.metric("Prob. Prom. Esperada", f"{pct_esp:.1f}%")
+    # Same-Game Parlay (Crea tu Apuesta) exacto sobre la matriz 9x9
+    sgp_defs = []
+    if es_alta_prob:
+        sgp_defs.append((f"{fav_n} o Empate ({lado_fav})", lambda h, a, fh=fav_h: (h >= a) if fh else (a >= h)))
+        if mat["exp_tot"] >= 2.35:
+            sgp_defs.append(("Over 1.5 goles", lambda h, a: (h + a) >= 2))
+            sgp_defs.append((f"{fav_n} ↑ 0.5 goles", lambda h, a, fh=fav_h: (h >= 1) if fh else (a >= 1)))
+        else:
+            sgp_defs.append(("Under 3.5 goles", lambda h, a: (h + a) <= 3))
+            sgp_defs.append((f"{dog_n} ↓ 1.5 goles", lambda h, a, fh=fav_h: (a <= 1) if fh else (h <= 1)))
+    else:
+        if max(mat["p_h"], mat["p_a"]) >= 48.0:
+            sgp_defs.append((f"{fav_n} gana (90m)", lambda h, a, fh=fav_h: (h > a) if fh else (a > h)))
+        else:
+            sgp_defs.append((f"{fav_n} o Empate ({lado_fav})", lambda h, a, fh=fav_h: (h >= a) if fh else (a >= h)))
+        if mat["exp_tot"] >= 2.65:
+            sgp_defs.append(("Over 2.5 goles", lambda h, a: (h + a) >= 3))
+            sgp_defs.append((f"{fav_n} ↑ 1.5 goles", lambda h, a, fh=fav_h: (h >= 2) if fh else (a >= 2)))
+        else:
+            sgp_defs.append(("Under 3.5 goles", lambda h, a: (h + a) <= 3))
+            sgp_defs.append((f"{dog_n} ↓ 1.5 goles", lambda h, a, fh=fav_h: (a <= 1) if fh else (h <= 1)))
 
-    res_m = df_cal.groupby("Mercado", as_index=False).agg(
-        Ganados=("_ok", "sum"), Evaluados=("_ok", "count"), Prob_Esperada=("Prob_IA_%", "mean")
+    sgp_use = sgp_defs[:patas_sgp]
+    sgp_legs = [{"label": lbl, "prob": pc(fn), "fn": fn} for lbl, fn in sgp_use]
+    sgp_prob = pc(lambda h, a, fns=[fn for _, fn in sgp_use]: all(f(h, a) for f in fns))
+    sgp_cuota = momio_realista_casa(sgp_prob, "sgp")
+
+    # Apuesta sugerida del partido
+    if es_alta_prob:
+        pool_seg = [
+            mercados_main[3], mercados_main[4],  # 1X, X2
+            mercados_extra[2], mercados_extra[3],  # Over 1.5, Under 3.5
+            mercados_extra[0], mercados_extra[1],  # DNB
+        ]
+        cands = [m for m in pool_seg if 70.0 <= m["prob"] <= 85.0]
+        pick_sug = max(cands, key=lambda x: x["prob"] - (10.0 if x["prob"] > 85.0 else 0.0)) if cands else mercados_main[3 if fav_h else 4]
+        tag_sug = pick_sug.get("tag", "ALTA PROBABILIDAD · CHAMPIONS")
+    else:
+        if max(mat["p_h"], mat["p_a"]) >= 50.0:
+            pick_sug = mercados_main[0] if fav_h else mercados_main[2]
+            tag_sug = "PICK PRINCIPAL · 1X2 (90 MIN)"
+        else:
+            pick_sug = mercados_extra[0] if fav_h else mercados_extra[1]
+            tag_sug = "PICK PRINCIPAL · EMPATE ANULA (DNB)"
+
+    cuota_min = round(cuota_justa(pick_sug["prob"]) * 1.03, 2)
+    desc_sug = (
+        f"Proyección Dixon-Coles: {hn} {mat['exp_h']:.2f} - {mat['exp_a']:.2f} {an} (Total {mat['exp_tot']:.2f} goles · Empate {mat['p_d']:.0f}%). "
+        f"Juégala derecha o en parlay corto solo si tu casa paga {cuota_min:.2f} o más."
     )
-    res_m["Acierto_Real_%"] = (res_m["Ganados"] / res_m["Evaluados"] * 100).round(1)
-    res_m["Prob_Esperada"] = res_m["Prob_Esperada"].round(1)
-    st.dataframe(res_m.sort_values("Acierto_Real_%", ascending=False), use_container_width=True, hide_index=True)
+
+    # Patrones Libreta L10
+    patrones = []
+    if lh and lh["home_n"] >= 3 and lh["home_inv"] / lh["home_n"] >= 0.8:
+        patrones.append(f"<span class='hl-green'>{hn} es fuerte en casa</span> ({lh['home_inv']}/{lh['home_n']} sin perder).")
+    if la and la["away_n"] >= 3 and la["away_inv"] / la["away_n"] >= 0.75:
+        patrones.append(f"<span class='hl-green'>{an} compite bien fuera</span> ({la['away_inv']}/{la['away_n']} sin perder).")
+    if lh and la and lh["over_cnt"] >= 6 and la["over_cnt"] >= 6:
+        patrones.append(f"<span class='hl-yellow'>Ambos superan 2.5 goles</span> ({lh['over_cnt']}/{lh['n']} y {la['over_cnt']}/{la['n']}).")
+    if lh and la and lh["btts_cnt"] >= 6 and la["btts_cnt"] >= 6:
+        patrones.append(f"<span class='hl-yellow'>Tendencia a Ambos Anotan</span> ({lh['btts_cnt']}/{lh['n']} y {la['btts_cnt']}/{la['n']}).")
+
+    titulo_tab = (
+        f"{hn} {h_eq['score']}-{a_eq['score']} {an} [Final]"
+        if (j["terminado"] and h_eq["score"] is not None)
+        else f"{j['hora_cst']} · {hn} vs {an}"
+    )
+
+    partidos_analizados.append({
+        "titulo": titulo_tab, "juego": j, "h_eq": h_eq, "a_eq": a_eq,
+        "sh": sh, "sa": sa, "mat": mat, "fuente_odds": fuente_odds,
+        "mercados_main": mercados_main, "mercados_extra": mercados_extra,
+        "pick_sug": pick_sug, "tag_sug": tag_sug, "desc_sug": desc_sug, "cuota_min": cuota_min,
+        "sgp_legs": sgp_legs, "sgp_prob": sgp_prob, "sgp_cuota": sgp_cuota,
+        "logs_h": logs_h, "logs_a": logs_a, "patrones": patrones,
+    })
+
+    if es_pasada or (not j["terminado"]):
+        est_s, _ = evaluar_pick_ucl(pick_sug, j)
+        candidatos_parlay.append({
+            "gkey": j["game_key"], "partido": f"{hn} vs {an}",
+            "label": pick_sug["label"],
+            "sub": f"{j['hora_cst']} · Proy: {mat['exp_h']:.1f}-{mat['exp_a']:.1f} · {fuente_odds}",
+            "prob": pick_sug["prob"], "cuota_est": clamp_cuota(pick_sug["cuota_est"]),
+            "score": pick_sug["prob"], "est_real": est_s,
+        })
+
+# --- TÍTULO ---
+st.title(f"⚽ IA Champions League · Jornada {fecha_str}")
+st.caption(f"{len(partidos_analizados)} partidos · Modo: **{modo_pick}** · Dixon-Coles 9×9 + Libreta L10 oficial")
+
+# ==========================================================
+# SECCIÓN 1: PARLAY AUTOMÁTICO DE LA JORNADA
+# ==========================================================
+candidatos_parlay.sort(key=lambda x: x["score"], reverse=True)
+parlay_auto = candidatos_parlay[:num_patas_auto]
+
+if parlay_auto:
+    st.markdown(
+        f"<div class='parlay-banner'>"
+        f"<div class='parlay-tag'>{'AUDITORÍA PARLAY AUTOMÁTICO' if es_pasada else 'PARLAY RECOMENDADO DE LA JORNADA · IA CHAMPIONS'}</div>"
+        f"<div class='parlay-title'>Ticket Automático de {len(parlay_auto)} Patas (Partidos Distintos)</div>"
+        f"<div style='font-size:12px;color:#b8d4c2;'>Ajusta cualquier cuota si Draftea o Caliente paga distinto para recalcular tu valor (+EV) al momento.</div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+    p_conj, c_conj = 1.0, 1.0
+    g_ok, g_bad, g_push = 0, 0, 0
+    cuotas_auto = []
+    for i_pa, leg in enumerate(parlay_auto):
+        justa = cuota_justa(leg["prob"])
+        c1, c2, c3 = st.columns([4.7, 1.15, 1.25])
+        with c3:
+            c_u = st.number_input(
+                "cuota", min_value=1.01, max_value=25.0, value=clamp_cuota(leg["cuota_est"]),
+                step=0.01, format="%.2f", key=f"ucl_auto_{fecha_str}_{es_alta_prob}_{i_pa}_{leg['gkey']}",
+                label_visibility="collapsed"
+            )
+        cuotas_auto.append(c_u)
+        ev_i = ((leg["prob"] / 100.0) * c_u - 1.0) * 100.0
+        fc = "bar-fill-high" if leg["prob"] >= 74.0 else "bar-fill"
+        br = ""
+        if leg["est_real"] == "✅ GANADA":
+            br = " &nbsp; <b style='color:#4ade80;'>✅ GANADA</b>"
+        elif leg["est_real"] == "❌ PERDIDA":
+            br = " &nbsp; <b style='color:#f87171;'>❌ PERDIDA</b>"
+        elif leg["est_real"] == "⚪ PUSH":
+            br = " &nbsp; <b style='color:#cbd5e1;'>⚪ PUSH</b>"
+
+        with c1:
+            st.markdown(
+                f"<div class='bar-wrap'>"
+                f"<div><span class='bar-title'>{i_pa+1}. [{leg['partido']}] {leg['label']}</span>"
+                f"<span class='bar-fair'>justa {justa:.2f}</span>{br}</div>"
+                f"<div class='bar-sub'>{leg['sub']}</div>"
+                f"<div class='bar-track'><div class='{fc}' style='width:{min(100, leg['prob']):.1f}%;'></div></div>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+        with c2:
+            eh = f"<div class='ev-pos'>+{ev_i:.1f}% EV</div>" if ev_i >= 0 else f"<div class='ev-neg'>{ev_i:.1f}%</div>"
+            st.markdown(f"<div class='pct-txt'>{leg['prob']:.1f}%</div>{eh}", unsafe_allow_html=True)
+
+        p_conj *= (leg["prob"] / 100.0)
+        if leg["est_real"] == "⚪ PUSH":
+            g_push += 1
+        else:
+            c_conj *= c_u
+            if leg["est_real"] == "✅ GANADA":
+                g_ok += 1
+            elif leg["est_real"] == "❌ PERDIDA":
+                g_bad += 1
+
+    ev_tot = ((p_conj * c_conj) - 1.0) * 100.0
+    k_a = kelly_pct_bank(p_conj * 100, c_conj)
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Cuota Parlay Est.", f"{c_conj:.2f}x")
+    m2.metric("Prob. Real Conjunta", f"{p_conj * 100:.1f}%")
+    if g_bad > 0:
+        m3.metric("Patas Acertadas", f"{g_ok}/{len(parlay_auto) - g_push}")
+        m4.metric("Resultado", "❌ PERDIDO")
+    elif g_ok > 0 and (g_ok + g_push) == len(parlay_auto):
+        m3.metric("Patas Acertadas", f"{g_ok}/{len(parlay_auto) - g_push}")
+        m4.metric("Resultado", "✅ GANADO")
+    else:
+        m3.metric("Valor (+EV)", f"{ev_tot:+.1f}%")
+        m4.metric("Stake Sugerido", f"{k_a:.1f}% (${bank_total * k_a / 100:,.0f})" if k_a > 0 else "Ajustar cuotas")
+
+    if st.button("＋ Pasar este Parlay Automático a mi Boleto", type="primary"):
+        st.session_state["ucl_boleto"] = [
+            {"partido": l["partido"], "pick": l["label"], "prob": l["prob"], "cuota": cuotas_auto[idx]}
+            for idx, l in enumerate(parlay_auto)
+        ]
+        st.toast("Parlay automático cargado al boleto.")
+        st.rerun()
 
 st.divider()
-with st.expander(f"Ver todos los picks generados de la jornada ({len(df_picks)})"):
-    cols_v = ["Hora_CST", "Mercado", "Seleccion", "Partido", "Prob_IA_%", "Momio_Ref_Dec", "Dato_Real", "Resultado", "Referencia"]
-    st.dataframe(df_picks[cols_v], use_container_width=True, hide_index=True)
+
+# ==========================================================
+# SECCIÓN 2: TARJETA DEL PARTIDO + SGP + LIBRETA L10
+# ==========================================================
+if any(p["juego"]["terminado"] for p in partidos_analizados):
+    g_d, p_d = 0, 0
+    for p in partidos_analizados:
+        es_r, _ = evaluar_pick_ucl(p["pick_sug"], p["juego"])
+        if es_r == "✅ GANADA":
+            g_d += 1
+        elif es_r == "❌ PERDIDA":
+            p_d += 1
+    if (g_d + p_d) > 0:
+        st.success(f"Auditoría de sugerencias individuales ({fecha_str}): **{g_d} de {g_d + p_d} ganadas ({g_d / (g_d + p_d) * 100:.1f}%)**")
+
+titulos = [p["titulo"] for p in partidos_analizados]
+sel_idx = st.selectbox("Analizar partido individual:", range(len(titulos)), format_func=lambda i: titulos[i])
+P = partidos_analizados[sel_idx]
+
+vista = st.radio("Vista", ["📊 Tarjeta de Partido y SGP", "📒 Libreta (Últimos 10 Partidos)"], horizontal=True, label_visibility="collapsed")
+
+if vista.startswith("📊"):
+    h_eq, a_eq, j, mat = P["h_eq"], P["a_eq"], P["juego"], P["mat"]
+    hn, an = h_eq["name"], a_eq["name"]
+    est_sug, marc_r = evaluar_pick_ucl(P["pick_sug"], j)
+
+    hdr_pill = (
+        f"<div class='proj-pill'>Final: {marc_r}</div>"
+        if j["terminado"] and marc_r
+        else f"<div class='proj-pill'>Proy {mat['exp_h']:.2f} - {mat['exp_a']:.2f} · Total {mat['exp_tot']:.2f}</div>"
+    )
+    st.markdown(
+        f"<div class='match-card'><div class='match-header'>"
+        f"<div><div class='team-code'>{hn}</div><div class='team-sub'>LOCAL · {j['hora_cst']}</div></div>"
+        f"<div style='color:#9aa0a6;font-weight:700;font-size:13px;'>VS</div>"
+        f"<div style='text-align:right;'><div class='team-code'>{an}</div><div class='team-sub'>VISITA</div>{hdr_pill}</div>"
+        f"</div></div>",
+        unsafe_allow_html=True,
+    )
+
+    def render_barra_ucl(label, prob, cuota_est, idx_k, est_r=None):
+        justa = cuota_justa(prob)
+        c_add, c_bar, c_pct, c_inp = st.columns([0.65, 4.4, 1.15, 1.25])
+        with c_inp:
+            c_u = st.number_input(
+                "cuota", min_value=1.01, max_value=25.0, value=clamp_cuota(cuota_est),
+                step=0.01, format="%.2f", key=f"ucl_b_{fecha_str}_{j['game_key']}_{idx_k}", label_visibility="collapsed"
+            )
+        ev_p = ((prob / 100.0) * c_u - 1.0) * 100.0
+        fc = "bar-fill-high" if prob >= 72.0 else "bar-fill"
+        br = ""
+        if est_r == "✅ GANADA":
+            br = " &nbsp; <b style='color:#4ade80;'>✅ GANADA</b>"
+        elif est_r == "❌ PERDIDA":
+            br = " &nbsp; <b style='color:#f87171;'>❌ PERDIDA</b>"
+        elif est_r == "⚪ PUSH":
+            br = " &nbsp; <b style='color:#cbd5e1;'>⚪ PUSH</b>"
+
+        with c_add:
+            if st.button("＋", key=f"ucl_add_{fecha_str}_{j['game_key']}_{idx_k}", help="Agregar al boleto"):
+                st.session_state["ucl_boleto"].append({"partido": f"{hn} vs {an}", "pick": label, "prob": prob, "cuota": c_u})
+                st.toast(f"Agregado: {label}")
+                st.rerun()
+        with c_bar:
+            st.markdown(
+                f"<div class='bar-wrap'><div><span class='bar-title'>{label}</span><span class='bar-fair'>justa {justa:.2f}</span>{br}</div>"
+                f"<div class='bar-track'><div class='{fc}' style='width:{min(100, prob):.1f}%;'></div></div></div>",
+                unsafe_allow_html=True,
+            )
+        with c_pct:
+            eh = f"<div class='ev-pos'>+{ev_p:.1f}% EV</div>" if ev_p >= 0.3 else f"<div class='ev-neg'>{ev_p:.1f}%</div>"
+            st.markdown(f"<div class='pct-txt'>{prob:.1f}%</div>{eh}", unsafe_allow_html=True)
+
+    # 1. Mercados principales
+    for i_m, m in enumerate(P["mercados_main"]):
+        er, _ = evaluar_pick_ucl(m, j)
+        render_barra_ucl(m["label"], m["prob"], m["cuota_est"], f"m_{i_m}", est_r=er)
+
+    # 2. Más mercados
+    with st.expander("▶ MÁS MERCADOS (DNB · OVER 1.5 · UNDER 3.5 · GOLES POR EQUIPO · HÁNDICAP · COMBOS)"):
+        for i_e, me in enumerate(P["mercados_extra"]):
+            er, _ = evaluar_pick_ucl(me, j)
+            render_barra_ucl(me["label"], me["prob"], me["cuota_est"], f"e_{i_e}", est_r=er)
+
+    # 3. Parlay Armado de este Partido (Same-Game Parlay / Bet Builder)
+    est_sgp = evaluar_sgp_ucl(P["sgp_legs"], j)
+    sgp_badge_r = f" · <b style='color:#4ade80;'>{est_sgp}</b>" if est_sgp == "✅ SGP GANADO" else (f" · <b style='color:#f87171;'>{est_sgp}</b>" if est_sgp == "❌ SGP PERDIDO" else "")
+    legs_html = "".join(f"<div class='sgp-leg'>• <b>{lg['label']}</b> <span style='color:#9aa0a6;'>({lg['prob']:.1f}%)</span></div>" for lg in P["sgp_legs"])
+    justa_sgp = cuota_justa(P["sgp_prob"])
+
+    st.markdown(
+        f"<div class='sgp-box'>"
+        f"<div style='margin-bottom:6px;'><span class='sgp-badge'>Parlay del Partido ({len(P['sgp_legs'])} patas)</span>"
+        f"<span style='font-size:12px;color:#9aa0a6;'>Prob. conjunta exacta Dixon-Coles: <b style='color:#fff;'>{P['sgp_prob']:.1f}%</b> · justa {justa_sgp:.2f}x{sgp_badge_r}</span></div>"
+        f"{legs_html}</div>",
+        unsafe_allow_html=True,
+    )
+
+    cs1, cs2, cs3 = st.columns([3.5, 1.3, 1.4])
+    with cs2:
+        c_sgp_u = st.number_input(
+            "Cuota SGP", min_value=1.01, max_value=25.0, value=clamp_cuota(P["sgp_cuota"]),
+            step=0.01, format="%.2f", key=f"ucl_sgp_c_{fecha_str}_{j['game_key']}_{patas_sgp}_{es_alta_prob}",
+            label_visibility="collapsed"
+        )
+    ev_sgp = ((P["sgp_prob"] / 100.0) * c_sgp_u - 1.0) * 100.0
+    with cs1:
+        ev_t_sgp = f"<span style='color:#4ade80;font-weight:700;'>+{ev_sgp:.1f}% EV</span>" if ev_sgp >= 0 else f"<span style='color:#f87171;'>{ev_sgp:.1f}% EV</span>"
+        st.markdown(
+            f"<div class='bar-wrap'><div class='bar-sub'>Cuota Bet Builder estimada: <b>{P['sgp_cuota']:.2f}x</b> · {ev_t_sgp}</div>"
+            f"<div class='bar-track'><div class='bar-fill-high' style='width:{min(100, P['sgp_prob']):.1f}%;'></div></div></div>",
+            unsafe_allow_html=True,
+        )
+    with cs3:
+        if st.button("＋ Boleto SGP", key=f"ucl_sgp_add_{fecha_str}_{j['game_key']}", use_container_width=True):
+            res_p = " + ".join(lg["label"] for lg in P["sgp_legs"])
+            st.session_state["ucl_boleto"].append({"partido": f"SGP {hn} vs {an}", "pick": res_p, "prob": P["sgp_prob"], "cuota": c_sgp_u})
+            st.toast(f"SGP agregado: {hn} vs {an}")
+            st.rerun()
+
+    # 4. Caja verde de Apuesta Sugerida
+    ps = P["pick_sug"]
+    k_s = kelly_pct_bank(ps["prob"], P["cuota_min"]) or 2.5
+    eb = f" · {est_sug}" if est_sug else ""
+    st.markdown(
+        f"<div class='suggest-box'><div class='suggest-top'>"
+        f"<div><div class='suggest-tag'>{P['tag_sug']}{eb}</div><div class='suggest-pick'>{ps['label']}</div></div>"
+        f"<div class='suggest-pct'>{ps['prob']:.1f}%</div></div>"
+        f"<div class='suggest-desc'>{P['desc_sug']}</div>"
+        f"<div class='suggest-foot'><div><div style='font-size:11px;font-weight:700;color:#86efac;'>APUESTA SUGERIDA · SOLO CON VALOR</div>"
+        f"<div style='font-size:12px;color:#c8dfd0;'>Modelo {ps['prob']:.1f}% · cuota est. casa <b>{ps['cuota_est']:.2f}x</b> · rentable desde <b>{P['cuota_min']:.2f}x</b></div></div>"
+        f"<div class='bank-badge'>{k_s:.1f}% del bank (${bank_total * k_s / 100:,.0f})</div></div></div>",
+        unsafe_allow_html=True,
+    )
+
+    col_sp, col_btn = st.columns([4.5, 1.3])
+    with col_btn:
+        if st.button("＋ BOLETO (Sugerida)", type="primary", use_container_width=True):
+            st.session_state["ucl_boleto"].append({"partido": f"{hn} vs {an}", "pick": ps["label"], "prob": ps["prob"], "cuota": P["cuota_min"]})
+            st.toast(f"Sugerida agregada: {ps['label']}")
+            st.rerun()
+
+    # 5. Chips de tabla, racha y fuente
+    chips = f"<span class='chip-green'>{hn}: #{P['sh']['rank']} ({P['sh']['rec']})</span>"
+    chips += f"<span class='chip-blue'>{an}: #{P['sa']['rank']} ({P['sa']['rec']})</span>"
+    if h_eq["form"]:
+        chips += f"<span class='chip-inj'>Forma {hn}: {h_eq['form']}</span>"
+    if a_eq["form"]:
+        chips += f"<span class='chip-inj'>Forma {an}: {a_eq['form']}</span>"
+    chips += f"<span class='chip-green'>Fuente: {P['fuente_odds']}</span>"
+    st.markdown(f"<div class='chips-row'>{chips}</div>", unsafe_allow_html=True)
+
+else:
+    h_eq, a_eq = P["h_eq"], P["a_eq"]
+    ek = f"ucl_lib_{fecha_str}_{h_eq['id']}_{a_eq['id']}"
+    if ek not in st.session_state:
+        st.session_state[ek] = "H"
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button(f"{h_eq['name']} (Local)", use_container_width=True, type="primary" if st.session_state[ek] == "H" else "secondary"):
+            st.session_state[ek] = "H"
+            st.rerun()
+    with c2:
+        if st.button(f"{a_eq['name']} (Visita)", use_container_width=True, type="primary" if st.session_state[ek] == "A" else "secondary"):
+            st.session_state[ek] = "A"
+            st.rerun()
+    es_h_act = (st.session_state[ek] == "H")
+    st.markdown(
+        render_libreta_ucl_html(
+            h_eq, a_eq,
+            P["logs_h"] if es_h_act else P["logs_a"],
+            h_eq if es_h_act else a_eq,
+            es_h_act, 2.5, P["patrones"]
+        ),
+        unsafe_allow_html=True,
+    )

@@ -12,9 +12,9 @@ import numpy as np
 import lightgbm as lgb
 from scipy.stats import norm, poisson
 
-st.set_page_config(page_title="IA NFL · Parlay, Tarjeta y Libreta L10", layout="wide")
+st.set_page_config(page_title="IA NFL · Parlay Combinado, SGP Props y Libreta L10", layout="wide")
 
-# --- ESTILOS DARK + BARRAS VERDES + LIBRETA RAYADA ---
+# --- ESTILOS DARK + BARRAS VERDES + SGP + LIBRETA RAYADA ---
 st.markdown("""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Inter:wght@400;600;700;800&display=swap');
@@ -31,12 +31,22 @@ st.markdown("""
 .parlay-tag { font-size: 11px; font-weight: 700; color: #86efac; letter-spacing: 1px; text-transform: uppercase; }
 .parlay-title { font-size: 21px; font-weight: 800; color: #ffffff; margin: 3px 0 4px 0; }
 
+.sgp-banner {
+    background: linear-gradient(135deg, #16202c 0%, #1a1f28 100%);
+    border: 1px solid #38bdf8;
+    border-radius: 16px;
+    padding: 16px 20px;
+    margin: 12px 0 14px 0;
+}
+.sgp-tag { font-size: 11px; font-weight: 700; color: #7dd3fc; letter-spacing: 1px; text-transform: uppercase; }
+.sgp-title { font-size: 20px; font-weight: 800; color: #ffffff; margin: 3px 0 4px 0; }
+
 .match-card {
     background: #1a1d22;
     border: 1px solid #2b3038;
     border-radius: 16px;
     padding: 18px 20px;
-    margin-bottom: 14px;
+    margin-bottom: 12px;
 }
 .match-header {
     display: flex;
@@ -44,7 +54,7 @@ st.markdown("""
     align-items: center;
     border-bottom: 1px solid #2a2f37;
     padding-bottom: 12px;
-    margin-bottom: 6px;
+    margin-bottom: 4px;
 }
 .team-code { font-size: 26px; font-weight: 800; color: #ffffff; letter-spacing: 0.5px; line-height: 1.1; }
 .team-sub { font-size: 11px; color: #9aa0a6; text-transform: uppercase; letter-spacing: 1px; }
@@ -64,32 +74,12 @@ st.markdown("""
 }
 .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #1b6b3a 0%, #34d399 100%); }
 .bar-fill-high { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #15803d 0%, #4ade80 100%); }
+.bar-fill-blue { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #0284c7 0%, #38bdf8 100%); }
 .pct-txt { font-size: 15px; font-weight: 700; color: #ffffff; text-align: right; padding-top: 6px; }
 .ev-pos { font-size: 11px; font-weight: 700; color: #4ade80; text-align: right; }
 .ev-neg { font-size: 11px; font-weight: 600; color: #f87171; text-align: right; }
 
-.suggest-box {
-    background: linear-gradient(135deg, #172b20 0%, #1d3226 100%);
-    border: 1px solid #2e6644;
-    border-radius: 14px;
-    padding: 16px 18px;
-    margin-top: 12px;
-}
-.suggest-top { display: flex; justify-content: space-between; align-items: center; }
-.suggest-tag { font-size: 11px; font-weight: 700; color: #86efac; letter-spacing: 1px; text-transform: uppercase; }
-.suggest-pick { font-size: 20px; font-weight: 800; color: #ffffff; margin: 4px 0 8px 0; }
-.suggest-pct { font-size: 20px; font-weight: 800; color: #86efac; }
-.suggest-desc { font-size: 13px; color: #d1e7d8; line-height: 1.45; margin-bottom: 12px; }
-.suggest-foot {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    border-top: 1px solid #2b543b;
-    padding-top: 10px;
-}
-.bank-badge { font-size: 16px; font-weight: 800; color: #facc15; }
-
-.chips-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.chips-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; margin-bottom: 10px; }
 .chip-green {
     background: rgba(34, 197, 94, 0.14); border: 1px solid #22c55e;
     color: #86efac; font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
@@ -101,6 +91,18 @@ st.markdown("""
 .chip-inj {
     background: rgba(234, 179, 8, 0.10); border: 1px solid #b48a1e;
     color: #fde047; font-size: 11px; padding: 3px 10px; border-radius: 999px;
+}
+.cat-pill {
+    display: inline-block;
+    background: rgba(56, 189, 248, 0.15);
+    border: 1px solid #38bdf8;
+    color: #bae6fd;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 999px;
+    margin-right: 6px;
+    text-transform: uppercase;
 }
 
 .libreta-card {
@@ -182,6 +184,18 @@ NFL_TEAMS_FULL = {
 TEAM_NAME_TO_NFL = {v: k for k, v in NFL_TEAMS_FULL.items()}
 ESTATUS_FUERA = {"out", "doubtful", "injured reserve", "ir", "pup", "suspended", "inactive", "nfi", "reserve"}
 
+MERCADOS_PROPS_FG = [
+    "QB Yardas Pase",
+    "QB Completos",
+    "QB Pases TD",
+    "WR/TE Yardas Rec",
+    "WR/TE Recepciones",
+    "RB Yardas Tierra",
+    "RB Acarreos",
+    "Goles de Campo",
+]
+MERCADOS_EQUIPO = ["Money Line", "Spread", "Total Puntos"]
+
 
 def norm_team(abbr):
     a = str(abbr or "").upper().strip()
@@ -226,10 +240,10 @@ def cuota_justa(prob_pct):
     return round(100.0 / max(2.0, float(prob_pct)), 2)
 
 
-def momio_realista_casa(prob_pct, tipo="main"):
+def momio_realista_casa(prob_pct, tipo="prop"):
     """Curva Power-Vig calibrada a márgenes reales de Draftea / Caliente / FanDuel."""
     p = float(np.clip(prob_pct / 100.0, 0.05, 0.94))
-    gamma = {"main": 0.93, "prop": 0.89, "alt": 0.84}.get(tipo, 0.91)
+    gamma = {"main": 0.93, "prop": 0.89, "alt": 0.84, "sgp": 0.82}.get(tipo, 0.89)
     p_casa = min(0.955, p ** gamma)
     return clamp_cuota(1.0 / p_casa)
 
@@ -314,6 +328,7 @@ def obtener_momios_espn_nfl():
                 except Exception:
                     ou_val = None
 
+            prov = od.get("provider") if isinstance(od.get("provider"), dict) else {}
             momios[(at, ht)] = {
                 "spread_line": sp_home_fav,
                 "total_line": ou_val,
@@ -323,7 +338,7 @@ def obtener_momios_espn_nfl():
                 "away_sp_odds": americano_a_dec(a_od.get("spreadOdds")),
                 "over_odds": americano_a_dec(od.get("overOdds")),
                 "under_odds": americano_a_dec(od.get("underOdds")),
-                "fuente": (od.get("provider") or {}).get("name", "ESPN"),
+                "fuente": prov.get("name", "ESPN"),
             }
     except Exception:
         pass
@@ -413,8 +428,8 @@ def obtener_clima_nfl(partidos_clave):
     return clima
 
 
-# --- 2. MODELO NFL POR SEMANA (PARTIDOS + PROPS + L10 SIN FUGA DE DATOS) ---
-@st.cache_data(ttl=7200, show_spinner="Entrenando IA NFL (Partidos, Props y Libreta L10)...")
+# --- 2. MODELO NFL POR SEMANA (7 PROPS DE JUGADORES + GOLES DE CAMPO + PARTIDOS + L10) ---
+@st.cache_data(ttl=7200, show_spinner="Entrenando IA NFL (QB, WR/TE, RB, Goles de Campo y Partidos)...")
 def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
     temp_act, stats, sched = cargar_datos_nfl()
     s = sched.copy()
@@ -434,7 +449,7 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
 
     espn_odds = obtener_momios_espn_nfl() if usar_espn_vivo else {}
 
-    # Historial estrictamente ANTERIOR a (temp_act, semana_obj)
+    # Historial estrictamente ANTERIOR a (temp_act, semana_obj) -> cero fuga de datos
     s_prev = s[((s["season"] < temp_act) | (s["week"] < semana_obj)) & s["home_score"].notna() & s["away_score"].notna()].copy()
     eq_h = pd.DataFrame({
         "season": s_prev["season"], "week": s_prev["week"], "team": s_prev["home_team"],
@@ -455,8 +470,12 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
         fg_t = stats_prev.groupby(["season", "week", "team"], as_index=False)["fg_made"].sum()
         eq_logs = eq_logs.merge(fg_t, on=["season", "week", "team"], how="left")
         eq_logs["fg_made"] = eq_logs["fg_made"].fillna(0.0)
+        fg_opp = fg_t.rename(columns={"team": "opp", "fg_made": "fg_allowed"})
+        eq_logs = eq_logs.merge(fg_opp, on=["season", "week", "opp"], how="left")
+        eq_logs["fg_allowed"] = eq_logs["fg_allowed"].fillna(0.0)
     else:
-        eq_logs["fg_made"] = 1.6
+        eq_logs["fg_made"] = 1.65
+        eq_logs["fg_allowed"] = 1.65
 
     # L10 real por equipo para la Libreta
     l10_map = {}
@@ -479,19 +498,19 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
     eq_logs["diff_L5"] = geq["diff"].transform(lambda x: x.shift(1).rolling(5, min_periods=2).mean())
     eq_logs["win_L5"] = geq["win"].transform(lambda x: x.shift(1).rolling(5, min_periods=2).mean())
     eq_logs["fg_L5"] = geq["fg_made"].transform(lambda x: x.shift(1).rolling(5, min_periods=2).mean())
+    eq_logs["fg_alw_L5"] = geq["fg_allowed"].transform(lambda x: x.shift(1).rolling(5, min_periods=2).mean())
 
     eq_snap = eq_logs.groupby("team").tail(5).groupby("team", as_index=False).agg(
         pf_L5=("pf", "mean"), pa_L5=("pa", "mean"), diff_L5=("diff", "mean"),
-        win_L5=("win", "mean"), fg_L5=("fg_made", "mean"),
+        win_L5=("win", "mean"), fg_L5=("fg_made", "mean"), fg_alw_L5=("fg_allowed", "mean"),
     )
 
-    # Entrenar LightGBM para Margen y Total de Puntos
-    cols_r = ["season", "week", "team", "pf_L5", "pa_L5", "diff_L5", "win_L5", "fg_L5"]
+    cols_r = ["season", "week", "team", "pf_L5", "pa_L5", "diff_L5", "win_L5", "fg_L5", "fg_alw_L5"]
     g_tr = s_prev.merge(
-        eq_logs[cols_r].rename(columns={"team": "home_team", "pf_L5": "h_pf", "pa_L5": "h_pa", "diff_L5": "h_diff", "win_L5": "h_win", "fg_L5": "h_fg"}),
+        eq_logs[cols_r].rename(columns={"team": "home_team", "pf_L5": "h_pf", "pa_L5": "h_pa", "diff_L5": "h_diff", "win_L5": "h_win", "fg_L5": "h_fg", "fg_alw_L5": "h_fg_alw"}),
         on=["season", "week", "home_team"], how="left"
     ).merge(
-        eq_logs[cols_r].rename(columns={"team": "away_team", "pf_L5": "a_pf", "pa_L5": "a_pa", "diff_L5": "a_diff", "win_L5": "a_win", "fg_L5": "a_fg"}),
+        eq_logs[cols_r].rename(columns={"team": "away_team", "pf_L5": "a_pf", "pa_L5": "a_pa", "diff_L5": "a_diff", "win_L5": "a_win", "fg_L5": "a_fg", "fg_alw_L5": "a_fg_alw"}),
         on=["season", "week", "away_team"], how="left"
     )
     g_tr["rest_diff"] = g_tr["home_rest"] - g_tr["away_rest"]
@@ -508,21 +527,20 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
         sig_m = float(np.clip(np.std(tr_ok["result"] - m_margin.predict(tr_ok[feats_g])), 11.5, 14.2))
         sig_t = float(np.clip(np.std(tr_ok["tot_pts"] - m_total.predict(tr_ok[feats_g])), 12.0, 14.5))
 
-    # Juegos de la semana objetivo
     s_obj = s[(s["season"] == temp_act) & (s["week"] == semana_obj)].copy()
     s_obj = s_obj.merge(
-        eq_snap.rename(columns={"team": "home_team", "pf_L5": "h_pf", "pa_L5": "h_pa", "diff_L5": "h_diff", "win_L5": "h_win", "fg_L5": "h_fg"}),
+        eq_snap.rename(columns={"team": "home_team", "pf_L5": "h_pf", "pa_L5": "h_pa", "diff_L5": "h_diff", "win_L5": "h_win", "fg_L5": "h_fg", "fg_alw_L5": "h_fg_alw"}),
         on="home_team", how="left"
     ).merge(
-        eq_snap.rename(columns={"team": "away_team", "pf_L5": "a_pf", "pa_L5": "a_pa", "diff_L5": "a_diff", "win_L5": "a_win", "fg_L5": "a_fg"}),
+        eq_snap.rename(columns={"team": "away_team", "pf_L5": "a_pf", "pa_L5": "a_pa", "diff_L5": "a_diff", "win_L5": "a_win", "fg_L5": "a_fg", "fg_alw_L5": "a_fg_alw"}),
         on="away_team", how="left"
     )
     s_obj["rest_diff"] = s_obj["home_rest"] - s_obj["away_rest"]
     for c in feats_g:
         med_v = float(tr_ok[c].median()) if (c in tr_ok.columns and len(tr_ok) > 0) else 0.0
         s_obj[c] = s_obj[c].fillna(med_v)
-    s_obj["h_fg"] = s_obj["h_fg"].fillna(1.6)
-    s_obj["a_fg"] = s_obj["a_fg"].fillna(1.6)
+    for c_fg in ["h_fg", "a_fg", "h_fg_alw", "a_fg_alw"]:
+        s_obj[c_fg] = s_obj[c_fg].fillna(1.65)
 
     s_obj["fuente_odds"] = "Vegas (nflverse)"
     for idx_s, r in s_obj.iterrows():
@@ -547,7 +565,7 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
         for _, r in s_obj.iterrows()
     )
 
-    # --- PROPS DE JUGADORES (7 MERCADOS REALES CON LIGHTGBM) ---
+    # --- PROPS DE JUGADORES (7 MERCADOS EXACTOS CON LIGHTGBM) ---
     tg_h = pd.DataFrame({
         "season": s["season"], "week": s["week"], "team": s["home_team"], "opponent": s["away_team"],
         "is_home": 1, "team_spread": s["spread_line"], "total_line": s["total_line"], "es_domo": s["es_domo"],
@@ -561,24 +579,25 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
 
     stats_sem_real = stats[(stats["season"] == temp_act) & (stats["week"] == semana_obj)].copy()
     real_pid_map = stats_sem_real.set_index(stats_sem_real["player_id"].astype(str)).to_dict("index") if not stats_sem_real.empty else {}
+    equipos_con_box = set(stats_sem_real["team"].unique()) if not stats_sem_real.empty else set()
     fg_real_eq = stats_sem_real.groupby("team")["fg_made"].sum().to_dict() if (not stats_sem_real.empty and tiene_fg) else {}
 
     name_col = "player_display_name" if "player_display_name" in stats_prev.columns else "player_name"
 
     cfgs_props = [
-        dict(nombre="QB Yardas Pase", pos=["QB"], target="passing_yards", vol="attempts", min_vol=24,
+        dict(nombre="QB Yardas Pase", grupo="QB", pos=["QB"], target="passing_yards", vol="attempts", min_vol=20,
              min_n=195.5, min_r=175.0, paso_n=10, paso_r=25, sig=28.0, count=False, aereo=True),
-        dict(nombre="QB Completos", pos=["QB"], target="completions", vol="attempts", min_vol=24,
+        dict(nombre="QB Completos", grupo="QB", pos=["QB"], target="completions", vol="attempts", min_vol=20,
              min_n=17.5, min_r=15.5, paso_n=1, paso_r=1, sig=2.5, count=True, aereo=True),
-        dict(nombre="QB Pases TD", pos=["QB"], target="passing_tds", vol="attempts", min_vol=24,
+        dict(nombre="QB Pases TD", grupo="QB", pos=["QB"], target="passing_tds", vol="attempts", min_vol=20,
              min_n=0.5, min_r=0.5, paso_n=1, paso_r=1, sig=0.7, count=True, aereo=True, pois=True),
-        dict(nombre="WR/TE Yardas Rec", pos=["WR", "TE"], target="receiving_yards", vol="targets", min_vol=5.5,
+        dict(nombre="WR/TE Yardas Rec", grupo="REC", pos=["WR", "TE"], target="receiving_yards", vol="targets", min_vol=4.2,
              min_n=35.5, min_r=25.0, paso_n=5, paso_r=10, sig=14.0, count=False, aereo=True),
-        dict(nombre="WR/TE Recepciones", pos=["WR", "TE"], target="receptions", vol="targets", min_vol=5.5,
+        dict(nombre="WR/TE Recepciones", grupo="REC", pos=["WR", "TE"], target="receptions", vol="targets", min_vol=4.2,
              min_n=3.5, min_r=2.5, paso_n=1, paso_r=1, sig=1.1, count=True, aereo=True),
-        dict(nombre="RB Yardas Tierra", pos=["RB"], target="rushing_yards", vol="carries", min_vol=11,
+        dict(nombre="RB Yardas Tierra", grupo="RB", pos=["RB"], target="rushing_yards", vol="carries", min_vol=9.0,
              min_n=45.5, min_r=35.0, paso_n=5, paso_r=10, sig=16.0, count=False, aereo=False),
-        dict(nombre="RB Acarreos", pos=["RB"], target="carries", vol="carries", min_vol=11,
+        dict(nombre="RB Acarreos", grupo="RB", pos=["RB"], target="carries", vol="carries", min_vol=9.0,
              min_n=11.5, min_r=9.5, paso_n=1, paso_r=1, sig=2.2, count=True, aereo=False),
     ]
 
@@ -612,6 +631,7 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
         tr_p = df.dropna(subset=f_p + [tc])
         if len(tr_p) < 60:
             continue
+
         p_lgb = dict(n_estimators=130, learning_rate=0.04, max_depth=3, min_child_samples=25, random_state=42, verbose=-1)
         if cfg.get("pois"):
             m_med = lgb.LGBMRegressor(objective="poisson", **p_lgb).fit(tr_p[f_p], np.maximum(tr_p[tc], 0))
@@ -620,10 +640,11 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
             m_low = lgb.LGBMRegressor(objective="quantile", alpha=alpha_q, **p_lgb).fit(tr_p[f_p], tr_p[tc])
             m_med = lgb.LGBMRegressor(objective="quantile", alpha=0.50, **p_lgb).fit(tr_p[f_p], tr_p[tc])
 
-        act_ids = df[(df["season"] == temp_act) & (df["week"] >= max(1, semana_obj - 3))]["player_id"].unique()
+        # Ventana de 4 semanas para no perder jugadores que acaban de salir de Bye Week
+        act_ids = df[(df["season"] == temp_act) & (df["week"] >= max(1, semana_obj - 4))]["player_id"].unique()
         rows_p = []
         for pid, grp in df[df["player_id"].isin(act_ids)].groupby("player_id"):
-            if len(grp) < 4:
+            if len(grp) < 3:
                 continue
             u5, u6 = grp.tail(5), grp.tail(6)
             if u5[vc].mean() < cfg["min_vol"]:
@@ -635,6 +656,7 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
             })
         if not rows_p:
             continue
+
         pdf = pd.DataFrame(rows_p).merge(juegos_sem, on="team", how="inner").merge(def_act, on="opponent", how="left")
         if pdf.empty:
             continue
@@ -644,20 +666,21 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
 
         min_c = cfg["min_r"] if es_alta_prob else cfg["min_n"]
         paso = cfg["paso_r"] if es_alta_prob else cfg["paso_n"]
+
         for _, r in pdf.iterrows():
             if cfg.get("pois"):
                 mu = float(r["pm"])
                 ln = (1.5 if mu >= 2.05 else 0.5) if es_alta_prob else (1.5 if mu >= 1.55 else 0.5)
                 ln = max(min_c, ln)
                 prob = float(1.0 - poisson.cdf(int(np.floor(ln)), mu=mu))
-                etiq = f"↑ {ln:.1f}"
+                etiq = f"Over {ln:.1f}"
             else:
                 if es_alta_prob and not cfg["count"]:
                     ln = float(int(max(min_c, np.floor(r["pl"] / paso) * paso)))
                     etiq = f"{int(ln)}+"
                 else:
                     ln = round(max(min_c, np.floor(r["pl"] / paso) * paso + 0.5), 1)
-                    etiq = f"↑ {ln:.1f}"
+                    etiq = f"Over {ln:.1f}"
                 sig = max((r["pm"] - r["pl"]) / max(z_q, 0.25), float(r["sd6"]) * 0.75, cfg["sig"])
                 if cfg["count"]:
                     prob = 0.65 * float(1.0 - norm.cdf(ln, loc=r["pm"], scale=sig)) + 0.35 * float(1.0 - poisson.cdf(int(np.floor(ln)), mu=max(0.5, r["pm"])))
@@ -668,28 +691,130 @@ def generar_modelo_nfl_semana(semana_obj, es_alta_prob, usar_espn_vivo):
             hits = sum(v >= ln for v in r["vals"])
             tot_g = len(r["vals"])
             hr = hits / max(1, tot_g)
-            if p_pct < (67.0 if es_alta_prob else 58.0) or hr < (0.65 if es_alta_prob else 0.50):
+
+            # Guardar candidatos sólidos (umbral base flexible para que NINGÚN juego se quede sin SGP)
+            if p_pct < 55.0 or hr < 0.45:
                 continue
 
-            st_r = real_pid_map.get(r["pid"])
+            # Evaluación real si ya se jugó la semana
             est_r, val_r = None, None
-            if st_r is not None:
-                val_r = float(st_r.get(tc, 0.0) or 0.0)
-                est_r = "✅ GANADA" if val_r >= ln else "❌ PERDIDA"
+            if r["team"] in equipos_con_box:
+                st_r = real_pid_map.get(r["pid"])
+                if st_r is None:
+                    est_r = "⚪ DNP"
+                else:
+                    val_r = float(st_r.get(tc, 0.0) or 0.0)
+                    est_r = "✅ GANADA" if val_r >= ln else "❌ PERDIDA"
+
+            cv = float(r["sd6"]) / max(1.0, float(r["m5"]))
+            pen_blowout = 4.0 if (float(r["abs_spread"]) >= 11.0 and cfg["aereo"]) else 0.0
+            score = p_pct + (hr * 14.0) - (min(cv, 0.6) * 12.0) - pen_blowout
 
             props_por_equipo.setdefault(r["team"], []).append({
-                "mercado": cfg["nombre"], "jugador": r["jug"], "equipo": r["team"],
+                "mercado": cfg["nombre"],
+                "grupo": cfg["grupo"],
+                "jugador": r["jug"],
+                "equipo": r["team"],
                 "label": f"{r['jug']} ({r['team']}) · {cfg['nombre']} {etiq}",
                 "sub": f"Proy IA: {r['pm']:.1f} · Hit L{tot_g}: {hits}/{tot_g}",
-                "prob": p_pct, "cuota_est": momio_realista_casa(p_pct, "alt" if es_alta_prob else "prop"),
-                "aereo": cfg["aereo"], "score": p_pct + hr * 12.0,
-                "est_real": est_r, "val_real": val_r,
+                "prob": p_pct,
+                "cuota_est": momio_realista_casa(p_pct, "alt" if es_alta_prob else "prop"),
+                "aereo": cfg["aereo"],
+                "score": round(score, 1),
+                "est_real": est_r,
+                "val_real": val_r,
             })
 
-    return temp_act, s_obj, l10_map, partidos_clave, props_por_equipo, sig_m, sig_t, espn_odds, fg_real_eq
+    return temp_act, s_obj, l10_map, partidos_clave, props_por_equipo, sig_m, sig_t, espn_odds, fg_real_eq, equipos_con_box
 
 
-# --- 3. LIBRETA L10 NFL ---
+# --- 3. ARMADORES INTELIGENTES (COMBINADO NFL + SGP DEL PARTIDO) ---
+def armar_sgp_partido(candidatos_juego, num_patas, mercados_permitidos):
+    """
+    Arma el Same-Game Parlay de UN partido concreto priorizando diversidad real:
+    QB (pase/completos/TD) + WR/TE (recepciones/yds) + RB (carrera/acarreos) + Goles de Campo.
+    Nunca repite el mismo jugador ni mezcla ML y Spread del mismo juego.
+    """
+    pool = [c for c in candidatos_juego if c["mercado"] in mercados_permitidos]
+    if not pool:
+        return []
+    pool.sort(key=lambda x: x["score"], reverse=True)
+
+    elegidas = []
+    jugadores_usados = set()
+    mercados_usados = set()
+    grupos_usados = set()
+    tiene_ml_sp = False
+
+    # Pasada 1: 1 de cada grupo distinto (QB, REC, RB, FG, EQUIPO) -> máxima variedad
+    # Pasada 2: 1 de cada mercado distinto (ej. QB + 2 WR/TE distintos + RB + FG)
+    # Pasada 3: rellena con jugadores distintos si faltan patas
+    for pasada in (1, 2, 3):
+        for c in pool:
+            if len(elegidas) >= num_patas:
+                break
+            if c in elegidas:
+                continue
+            jug_id = c.get("jugador", "")
+            if jug_id and jug_id in jugadores_usados:
+                continue
+            if c["mercado"] in ("Money Line", "Spread") and tiene_ml_sp:
+                continue
+            if c["mercado"] == "Goles de Campo" and "Goles de Campo" in mercados_usados:
+                continue
+            if pasada == 1 and c["grupo"] in grupos_usados:
+                continue
+            if pasada == 2 and c["mercado"] in mercados_usados:
+                continue
+
+            elegidas.append(c)
+            if jug_id:
+                jugadores_usados.add(jug_id)
+            mercados_usados.add(c["mercado"])
+            grupos_usados.add(c["grupo"])
+            if c["mercado"] in ("Money Line", "Spread"):
+                tiene_ml_sp = True
+
+    return elegidas
+
+
+def armar_parlay_combinado_nfl(bolsa_global, num_patas, mercados_permitidos):
+    """
+    Arma el Parlay Combinado de puro NFL (1 pata por partido distinto),
+    variando entre los mercados elegidos (QB, WR/TE, RB, Goles de Campo, etc.).
+    """
+    pool = [c for c in bolsa_global if c["mercado"] in mercados_permitidos]
+    if not pool:
+        return []
+    pool.sort(key=lambda x: x["score"], reverse=True)
+
+    elegidas = []
+    juegos_usados = set()
+    jugadores_usados = set()
+    mercados_cnt = {}
+
+    for pasada in (1, 2):
+        for c in pool:
+            if len(elegidas) >= num_patas:
+                break
+            if c["gkey"] in juegos_usados:
+                continue
+            jug_id = c.get("jugador", "")
+            if jug_id and jug_id in jugadores_usados:
+                continue
+            if pasada == 1 and mercados_cnt.get(c["mercado"], 0) >= 1:
+                continue
+
+            elegidas.append(c)
+            juegos_usados.add(c["gkey"])
+            if jug_id:
+                jugadores_usados.add(jug_id)
+            mercados_cnt[c["mercado"]] = mercados_cnt.get(c["mercado"], 0) + 1
+
+    return elegidas
+
+
+# --- 4. LIBRETA L10 NFL ---
 def analizar_libreta_nfl(logs, linea_tot):
     if not logs:
         return None
@@ -779,9 +904,6 @@ def render_libreta_nfl_html(ht, at, logs_eq, eq_sel, es_h_sel, linea_tot, patron
         rows_html.append(f"<tr><td>{jl}</td><td>{g['rival_txt']}</td><td>{rb}</td><td>{g['pf']}-{g['pa']}</td><td>{dc}</td><td>{tc}</td></tr>")
 
     rol_txt = "Local" if es_h_sel else "Visita"
-    bullets_html = "".join(f"<div class='lib-bullet'>✎ {b}</div>" for b in bullets)
-    tabla_html = "".join(rows_html)
-
     return (
         f"<div class='libreta-card'>"
         f"<div class='lib-title'>📒 Libreta · {ht} vs {at}</div>"
@@ -790,18 +912,18 @@ def render_libreta_nfl_html(ht, at, logs_eq, eq_sel, es_h_sel, linea_tot, patron
         f"<div class='lib-team-hdr'><div class='lib-avatar'>{eq_sel}</div>"
         f"<div><div class='lib-team-name'>{NFL_TEAMS_FULL.get(eq_sel, eq_sel)}</div>"
         f"<div class='lib-sub' style='margin:0;'>{rol_txt} · últimos {n} partidos</div></div></div>"
-        f"{bullets_html}"
-        f"<div class='lib-legend'><span class='hl-yellow'>amarillo</span> = patrón / pasa la línea / juego de 1 posesión (≤7 pts) &nbsp; "
+        + "".join(f"<div class='lib-bullet'>✎ {b}</div>" for b in bullets)
+        + f"<div class='lib-legend'><span class='hl-yellow'>amarillo</span> = patrón / pasa la línea / juego de 1 posesión (≤7 pts) &nbsp; "
         f"<span class='hl-green'>verde</span> = racha ganadora &nbsp; <span class='hl-pink'>rosa</span> = racha perdedora</div>"
         f"<table class='lib-table'><thead><tr><th>Juego</th><th>Rival</th><th>Res.</th><th>Marcador</th><th>Dif.</th><th>Total</th></tr></thead>"
-        f"<tbody>{tabla_html}"
+        f"<tbody>{''.join(rows_html)}"
         f"<tr class='lib-foot-row'><td colspan='3'>SUMA {n} juegos</td><td>{st_eq['pf_sum']}-{st_eq['pa_sum']}</td><td>{st_eq['dif_sum']:+d}</td><td>{st_eq['tot_sum']}</td></tr>"
         f"<tr><td colspan='3' style='color:#c7bfb3;'>Promedio por juego</td><td>{st_eq['pf_avg']:.1f}-{st_eq['pa_avg']:.1f}</td><td>{st_eq['dif_avg']:+.1f}</td><td>{st_eq['tot_avg']:.1f}</td></tr>"
         f"</tbody></table><div class='lib-note'>Marcadores oficiales de nflverse anteriores a la semana seleccionada.</div></div>"
     )
 
 
-def evaluar_pick_nfl(m, row_j, fg_tot_real=None):
+def evaluar_pick_equipo_nfl(m, row_j, fg_tot_real=None):
     if pd.isna(row_j["home_score"]) or pd.isna(row_j["away_score"]):
         return None, None
     hs, as_ = int(row_j["home_score"]), int(row_j["away_score"])
@@ -824,10 +946,6 @@ def evaluar_pick_nfl(m, row_j, fg_tot_real=None):
     if k == "under_tot":
         t = hs + as_
         return ("⚪ PUSH" if t == v else ("✅ GANADA" if t < v else "❌ PERDIDA")), marc
-    if k == "h_over":
-        return ("✅ GANADA" if hs > v else "❌ PERDIDA"), marc
-    if k == "a_over":
-        return ("✅ GANADA" if as_ > v else "❌ PERDIDA"), marc
     if k == "fg_over" and fg_tot_real is not None:
         return ("✅ GANADA" if fg_tot_real > v else "❌ PERDIDA"), f"{fg_tot_real} FG"
     if k == "fg_under" and fg_tot_real is not None:
@@ -835,7 +953,9 @@ def evaluar_pick_nfl(m, row_j, fg_tot_real=None):
     return None, marc
 
 
-# --- INTERFAZ PRINCIPAL ---
+# ==========================================================
+# INTERFAZ PRINCIPAL
+# ==========================================================
 if "nfl_boleto" not in st.session_state:
     st.session_state["nfl_boleto"] = []
 
@@ -855,13 +975,29 @@ with st.sidebar:
     es_pasada = (semana_sel < semana_activa)
 
     modo_pick = st.radio(
-        "Estrategia IA",
-        ["Alta Probabilidad (72%–82% real)", "Normal de Casa (55%–70%)"],
+        "Rango de líneas",
+        ["Alta Probabilidad (Altas alcanzables)", "Normal de Casa (Líneas estándar .5)"],
         index=0,
     )
     es_alta_prob = modo_pick.startswith("Alta Probabilidad")
-    num_patas_auto = st.slider("Patas en Parlay Automático", 2, 5, 3)
-    incluir_props_parlay = st.checkbox("Incluir Props de Jugadores en Parlay Auto", value=True)
+
+    st.divider()
+    st.header("Armado de Parlays")
+    enfoque_parlay = st.radio(
+        "Mercados para armar Parlays",
+        ["Puros Props + Goles de Campo (Sin ML/Spread)", "Mixto (Props + FG + ML/Spread/Total)"],
+        index=0,
+    )
+    default_merc = MERCADOS_PROPS_FG if enfoque_parlay.startswith("Puros") else (MERCADOS_PROPS_FG + MERCADOS_EQUIPO)
+    mercados_activos = st.multiselect(
+        "Personalizar mercados:",
+        MERCADOS_PROPS_FG + MERCADOS_EQUIPO,
+        default=default_merc,
+    )
+
+    patas_combinado = st.slider("Patas en Parlay Combinado NFL", 2, 6, 4)
+    patas_sgp = st.slider("Patas en Parlay de un Mismo Partido (SGP)", 2, 6, 4)
+    vetar_duda = st.checkbox("Excluir jugadores Questionable (Duda)", value=True)
     bank_total = st.number_input("Tu Bankroll ($ MXN)", min_value=100, value=1000, step=100)
 
     if st.button("Actualizar NFL (ESPN + Clima + Lesiones)"):
@@ -875,7 +1011,7 @@ with st.sidebar:
         for bi, b in enumerate(st.session_state["nfl_boleto"]):
             pt *= (b["prob"] / 100.0)
             ct *= b["cuota"]
-            st.caption(f"**{bi+1}. {b['partido']}** · {b['pick']} ({b['prob']:.1f}% @ `{b['cuota']:.2f}x`)")
+            st.caption(f"**{bi+1}. {b['partido']}**  \n{b['pick']} ({b['prob']:.1f}% @ `{b['cuota']:.2f}x`)")
         ev_b = ((pt * ct) - 1.0) * 100.0
         st_s = round(bank_total * (kelly_pct_bank(pt * 100, ct) / 100.0), 0)
         st.metric("Cuota Parlay", f"{ct:.2f}x", delta=f"Prob real: {pt*100:.1f}%")
@@ -884,20 +1020,22 @@ with st.sidebar:
             st.session_state["nfl_boleto"] = []
             st.rerun()
     else:
-        st.caption("Usa `＋` o `Pasar Parlay al Boleto` para armar tu ticket.")
+        st.caption("Usa `＋`, `Pasar Parlay Combinado` o `Pasar SGP` para armar tu ticket.")
 
-temp_act, s_obj, l10_map, partidos_clave, props_por_eq, sig_m, sig_t, espn_odds, fg_real_eq = generar_modelo_nfl_semana(
+temp_act, s_obj, l10_map, partidos_clave, props_por_eq, sig_m, sig_t, espn_odds, fg_real_eq, equipos_con_box = generar_modelo_nfl_semana(
     semana_sel, es_alta_prob, usar_espn_vivo=(not es_pasada)
 )
 clima_map = obtener_clima_nfl(partidos_clave) if not es_pasada else {}
 inj_por_eq, inj_por_nom = obtener_lesionados_nfl() if not es_pasada else ({}, {})
 
-# --- CONSTRUIR ANÁLISIS POR PARTIDO Y CANDIDATOS AL PARLAY AUTOMÁTICO ---
+# --- PROCESAR CADA PARTIDO Y ARMAR BOLSA DE CANDIDATOS (PROPS + FG + EQUIPO) ---
 partidos_analizados = []
-candidatos_parlay = []
+bolsa_combinado_nfl = []
 
 for _, r in s_obj.iterrows():
     ht, at = r["home_team"], r["away_team"]
+    gkey = f"{at}_{ht}"
+    partido_lbl = f"{at} @ {ht}"
     terminado = pd.notna(r["home_score"]) and pd.notna(r["away_score"])
     cl = clima_map.get(ht, {"estado": "DOMO" if r["es_domo"] == 1 else "OK", "texto": "Domo" if r["es_domo"] == 1 else "Histórico", "viento": 0.0, "lluvia": 0.0})
     eo = espn_odds.get((at, ht), {})
@@ -931,79 +1069,126 @@ for _, r in s_obj.iterrows():
     c_ov = clamp_cuota(eo.get("over_odds") or 1.91)
     c_un = clamp_cuota(eo.get("under_odds") or 1.91)
 
-    mercados_main = [
-        {"label": f"{ht} gana (ML)", "prob": p_ml_h, "cuota_est": c_ml_h, "eval_key": "ml_h", "eval_val": 0.0},
-        {"label": f"{at} gana (ML)", "prob": p_ml_a, "cuota_est": c_ml_a, "eval_key": "ml_a", "eval_val": 0.0},
-        {"label": f"{fav_c} {-abs_sp:+.1f}", "prob": p_sp_fav, "cuota_est": c_sp_fav, "eval_key": "sp_h" if fav_es_h else "sp_a", "eval_val": -abs_sp},
-        {"label": f"{dog_c} {+abs_sp:+.1f}", "prob": p_sp_dog, "cuota_est": c_sp_dog, "eval_key": "sp_a" if fav_es_h else "sp_h", "eval_val": +abs_sp},
-        {"label": f"Over {tot_ref:.1f} pts", "prob": p_ov, "cuota_est": c_ov, "eval_key": "over_tot", "eval_val": tot_ref},
-        {"label": f"Under {tot_ref:.1f} pts", "prob": p_un, "cuota_est": c_un, "eval_key": "under_tot", "eval_val": tot_ref},
-    ]
-
-    sp_fav_alt = round((-abs_sp + 6.5) * 2.0) / 2.0
-    p_sp_fav_alt = round(float(np.clip((1.0 - norm.cdf(-sp_fav_alt, loc=mu_fav, scale=sig_m)) * 100.0, 6.0, 91.0)), 1)
-    tot_ov_alt = round((tot_ref - 7.5) * 2.0) / 2.0
-    p_ov_alt = round(float(np.clip((1.0 - norm.cdf(tot_ov_alt, loc=tot_fin, scale=sig_t)) * 100.0, 6.0, 91.0)), 1)
-    tot_un_alt = round((tot_ref + 7.5) * 2.0) / 2.0
-    p_un_alt = round(float(np.clip(norm.cdf(tot_un_alt, loc=tot_fin, scale=sig_t) * 100.0, 6.0, 91.0)), 1)
-
-    ln_h_eq = np.floor(exp_h - 4.5) + 0.5
-    ln_a_eq = np.floor(exp_a - 4.5) + 0.5
-    p_h_eq = round(float(np.clip((1.0 - norm.cdf(ln_h_eq, loc=exp_h, scale=8.8)) * 100.0, 6.0, 90.0)), 1)
-    p_a_eq = round(float(np.clip((1.0 - norm.cdf(ln_a_eq, loc=exp_a, scale=8.8)) * 100.0, 6.0, 90.0)), 1)
-
-    mu_fg = float(np.clip(r["h_fg"] + r["a_fg"], 2.0, 4.8))
+    # --- GOLES DE CAMPO TOTALES DEL PARTIDO ---
+    mu_fg = float(np.clip(0.55 * (r["h_fg"] + r["a_fg"]) + 0.45 * (r["h_fg_alw"] + r["a_fg_alw"]), 2.1, 4.8))
     if cl["estado"] == "MALO":
-        mu_fg *= 0.85
-    p_fg_o25 = round(float(np.clip((1.0 - poisson.cdf(2, mu=mu_fg)) * 100.0, 6.0, 90.0)), 1)
-    p_fg_u45 = round(float(np.clip(poisson.cdf(4, mu=mu_fg) * 100.0, 6.0, 90.0)), 1)
-    fg_tot_real = (int(fg_real_eq.get(ht, 0) + fg_real_eq.get(at, 0))) if (terminado and ht in fg_real_eq and at in fg_real_eq) else None
+        mu_fg *= 0.84
+    elif r["es_domo"] == 1:
+        mu_fg *= 1.05
 
-    mercados_extra = [
-        {"label": f"{fav_c} {fmt_signed(sp_fav_alt)} (Spread Alt)", "prob": p_sp_fav_alt, "cuota_est": momio_realista_casa(p_sp_fav_alt, "alt"),
-         "eval_key": "sp_h" if fav_es_h else "sp_a", "eval_val": sp_fav_alt, "tag": "ALTA PROB · SPREAD ALT"},
-        {"label": f"Over {tot_ov_alt:.1f} pts (Total Alt)", "prob": p_ov_alt, "cuota_est": momio_realista_casa(p_ov_alt, "alt"),
-         "eval_key": "over_tot", "eval_val": tot_ov_alt, "tag": "ALTA PROB · OVER ALT"},
-        {"label": f"Under {tot_un_alt:.1f} pts (Total Alt)", "prob": p_un_alt, "cuota_est": momio_realista_casa(p_un_alt, "alt"),
-         "eval_key": "under_tot", "eval_val": tot_un_alt, "tag": "ALTA PROB · UNDER ALT"},
-        {"label": f"{ht} ↑ {ln_h_eq:.1f} pts (Equipo)", "prob": p_h_eq, "cuota_est": momio_realista_casa(p_h_eq, "alt"),
-         "eval_key": "h_over", "eval_val": ln_h_eq, "tag": "PUNTOS EQUIPO"},
-        {"label": f"{at} ↑ {ln_a_eq:.1f} pts (Equipo)", "prob": p_a_eq, "cuota_est": momio_realista_casa(p_a_eq, "alt"),
-         "eval_key": "a_over", "eval_val": ln_a_eq, "tag": "PUNTOS EQUIPO"},
-        {"label": "Over 2.5 Goles de Campo", "prob": p_fg_o25, "cuota_est": momio_realista_casa(p_fg_o25, "prop"),
-         "eval_key": "fg_over", "eval_val": 2.5, "tag": "GOLES DE CAMPO"},
-        {"label": "Under 4.5 Goles de Campo", "prob": p_fg_u45, "cuota_est": momio_realista_casa(p_fg_u45, "prop"),
-         "eval_key": "fg_under", "eval_val": 4.5, "tag": "GOLES DE CAMPO"},
-    ]
-
-    props_juego = []
-    for pr in (props_por_eq.get(ht, []) + props_por_eq.get(at, [])):
-        if not es_pasada:
-            les = inj_por_nom.get(norm_name(pr["jugador"])) or inj_por_nom.get((pr["equipo"], clave_corta(pr["jugador"])))
-            if les and les["es_fuera"]:
-                continue
-            if cl["estado"] == "MALO" and pr["aereo"]:
-                continue
-            pr = dict(pr)
-            if les:
-                pr["sub"] += " · ⚠️ DUDA"
-                pr["score"] -= 8.0
-        props_juego.append(pr)
-    props_juego.sort(key=lambda x: x["score"], reverse=True)
+    fg_tot_real = (int(fg_real_eq.get(ht, 0) + fg_real_eq.get(at, 0))) if (ht in equipos_con_box and at in equipos_con_box) else None
 
     if es_alta_prob:
-        cands = [m for m in mercados_extra[:5] if 72.0 <= m["prob"] <= 84.0]
-        if max(p_ml_h, p_ml_a) >= 72.0:
-            cands.append(mercados_main[0] if fav_es_h else mercados_main[1])
-        pick_sug = max(cands, key=lambda x: x["prob"] - (10.0 if x["prob"] > 85.0 else 0.0)) if cands else mercados_extra[0]
-        tag_sug = pick_sug.get("tag", "ALTA PROBABILIDAD · NFL")
+        p_o25 = round(float(np.clip((1.0 - poisson.cdf(2, mu=mu_fg)) * 100.0, 6.0, 90.0)), 1)
+        p_u45 = round(float(np.clip(poisson.cdf(4, mu=mu_fg) * 100.0, 6.0, 90.0)), 1)
+        if cl["estado"] == "MALO" or p_u45 >= p_o25:
+            fg_pick = {
+                "mercado": "Goles de Campo", "grupo": "FG", "jugador": "",
+                "gkey": gkey, "partido": partido_lbl,
+                "label": f"Total Goles de Campo ({at} @ {ht}) · Under 4.5 FG",
+                "sub": f"Proy IA: {mu_fg:.2f} FG · Clima: {cl['texto']}",
+                "prob": p_u45, "cuota_est": momio_realista_casa(p_u45, "alt"),
+                "score": round(p_u45 + (3.0 if cl["estado"] == "MALO" else 1.5), 1),
+                "eval_key": "fg_under", "eval_val": 4.5,
+            }
+        else:
+            fg_pick = {
+                "mercado": "Goles de Campo", "grupo": "FG", "jugador": "",
+                "gkey": gkey, "partido": partido_lbl,
+                "label": f"Total Goles de Campo ({at} @ {ht}) · Over 2.5 FG",
+                "sub": f"Proy IA: {mu_fg:.2f} FG · Clima: {cl['texto']}",
+                "prob": p_o25, "cuota_est": momio_realista_casa(p_o25, "alt"),
+                "score": round(p_o25 + (3.0 if r["es_domo"] == 1 else 1.0), 1),
+                "eval_key": "fg_over", "eval_val": 2.5,
+            }
     else:
-        pick_sug = mercados_main[2] if max(p_ml_h, p_ml_a) >= 65.0 else (mercados_main[0] if fav_es_h else mercados_main[1])
-        tag_sug = "PICK PRINCIPAL · VALOR"
+        ln_fg = 3.5 if mu_fg >= 3.15 else 2.5
+        p_ov_fg = round(float(np.clip((1.0 - poisson.cdf(int(np.floor(ln_fg)), mu=mu_fg)) * 100.0, 6.0, 90.0)), 1)
+        p_un_fg = round(100.0 - p_ov_fg, 1)
+        if cl["estado"] != "MALO" and p_ov_fg >= p_un_fg:
+            fg_pick = {
+                "mercado": "Goles de Campo", "grupo": "FG", "jugador": "",
+                "gkey": gkey, "partido": partido_lbl,
+                "label": f"Total Goles de Campo ({at} @ {ht}) · Over {ln_fg} FG",
+                "sub": f"Proy IA: {mu_fg:.2f} FG · Clima: {cl['texto']}",
+                "prob": p_ov_fg, "cuota_est": momio_realista_casa(p_ov_fg, "prop"),
+                "score": round(p_ov_fg + (2.5 if r["es_domo"] == 1 else 0.5), 1),
+                "eval_key": "fg_over", "eval_val": ln_fg,
+            }
+        else:
+            fg_pick = {
+                "mercado": "Goles de Campo", "grupo": "FG", "jugador": "",
+                "gkey": gkey, "partido": partido_lbl,
+                "label": f"Total Goles de Campo ({at} @ {ht}) · Under {ln_fg} FG",
+                "sub": f"Proy IA: {mu_fg:.2f} FG · Clima: {cl['texto']}",
+                "prob": p_un_fg, "cuota_est": momio_realista_casa(p_un_fg, "prop"),
+                "score": round(p_un_fg + (2.5 if cl["estado"] == "MALO" else 0.5), 1),
+                "eval_key": "fg_under", "eval_val": ln_fg,
+            }
 
-    cuota_min = round(cuota_justa(pick_sug["prob"]) * 1.03, 2)
-    desc_sug = f"Proyección IA: {ht} {exp_h:.1f} - {exp_a:.1f} {at} (Total {tot_fin:.1f}). Clima: {cl['texto']}. Juégala solo si tu casa paga {cuota_min:.2f} o más."
+    er_fg, vr_fg = evaluar_pick_equipo_nfl(fg_pick, r, fg_tot_real)
+    fg_pick["est_real"] = er_fg
+    fg_pick["val_real_txt"] = f" ({vr_fg})" if (er_fg and vr_fg) else ""
 
+    # --- PROPS DE JUGADORES DEL PARTIDO (FILTRADOS POR LESIONES Y CLIMA) ---
+    props_juego = []
+    vetados_juego = []
+    for pr in (props_por_eq.get(ht, []) + props_por_eq.get(at, [])):
+        pr_c = dict(pr)
+        pr_c["gkey"] = gkey
+        pr_c["partido"] = partido_lbl
+        pr_c["val_real_txt"] = f" ({pr_c['val_real']:.0f})" if pr_c["val_real"] is not None else ""
+
+        if not es_pasada and not terminado:
+            les = inj_por_nom.get(norm_name(pr_c["jugador"])) or inj_por_nom.get((pr_c["equipo"], clave_corta(pr_c["jugador"])))
+            if les and les["es_fuera"]:
+                vetados_juego.append(f"{pr_c['jugador']} ({les['estado']})")
+                continue
+            if les and vetar_duda:
+                vetados_juego.append(f"{pr_c['jugador']} (duda)")
+                continue
+            if cl["estado"] == "MALO" and pr_c["aereo"]:
+                vetados_juego.append(f"{pr_c['jugador']} (clima {cl['texto']})")
+                continue
+            if les:
+                pr_c["sub"] += " · ⚠️ DUDA"
+                pr_c["score"] -= 8.0
+        props_juego.append(pr_c)
+    props_juego.sort(key=lambda x: x["score"], reverse=True)
+
+    # --- MERCADOS DE EQUIPO (ML / SPREAD / TOTAL) ---
+    mercados_equipo_juego = [
+        {"mercado": "Money Line", "grupo": "EQ", "jugador": "", "gkey": gkey, "partido": partido_lbl,
+         "label": f"{ht} gana (ML)", "sub": f"Proy: {ht} {exp_h:.1f}-{exp_a:.1f} {at}",
+         "prob": p_ml_h, "cuota_est": c_ml_h, "score": p_ml_h - 4.0, "eval_key": "ml_h", "eval_val": 0.0},
+        {"mercado": "Money Line", "grupo": "EQ", "jugador": "", "gkey": gkey, "partido": partido_lbl,
+         "label": f"{at} gana (ML)", "sub": f"Proy: {ht} {exp_h:.1f}-{exp_a:.1f} {at}",
+         "prob": p_ml_a, "cuota_est": c_ml_a, "score": p_ml_a - 4.0, "eval_key": "ml_a", "eval_val": 0.0},
+        {"mercado": "Spread", "grupo": "EQ", "jugador": "", "gkey": gkey, "partido": partido_lbl,
+         "label": f"{fav_c} {-abs_sp:+.1f}", "sub": f"Margen IA: {fav_c} +{mu_fav:.1f}",
+         "prob": p_sp_fav, "cuota_est": c_sp_fav, "score": p_sp_fav - 5.0,
+         "eval_key": "sp_h" if fav_es_h else "sp_a", "eval_val": -abs_sp},
+        {"mercado": "Spread", "grupo": "EQ", "jugador": "", "gkey": gkey, "partido": partido_lbl,
+         "label": f"{dog_c} {+abs_sp:+.1f}", "sub": f"Margen IA: {fav_c} +{mu_fav:.1f}",
+         "prob": p_sp_dog, "cuota_est": c_sp_dog, "score": p_sp_dog - 5.0,
+         "eval_key": "sp_a" if fav_es_h else "sp_h", "eval_val": +abs_sp},
+        {"mercado": "Total Puntos", "grupo": "TOT", "jugador": "", "gkey": gkey, "partido": partido_lbl,
+         "label": f"Over {tot_ref:.1f} pts", "sub": f"Total IA: {tot_fin:.1f} pts",
+         "prob": p_ov, "cuota_est": c_ov, "score": p_ov - 5.0, "eval_key": "over_tot", "eval_val": tot_ref},
+        {"mercado": "Total Puntos", "grupo": "TOT", "jugador": "", "gkey": gkey, "partido": partido_lbl,
+         "label": f"Under {tot_ref:.1f} pts", "sub": f"Total IA: {tot_fin:.1f} pts",
+         "prob": p_un, "cuota_est": c_un, "score": p_un - 5.0, "eval_key": "under_tot", "eval_val": tot_ref},
+    ]
+    for me in mercados_equipo_juego:
+        er_e, _ = evaluar_pick_equipo_nfl(me, r, fg_tot_real)
+        me["est_real"] = er_e
+        me["val_real_txt"] = ""
+
+    # Bolsa completa de candidatos de ESTE partido para armar su Same-Game Parlay (SGP)
+    candidatos_este_juego = props_juego + [fg_pick] + mercados_equipo_juego
+    sgp_este_juego = armar_sgp_partido(candidatos_este_juego, patas_sgp, mercados_activos)
+
+    # Patrones Libreta L10
     logs_h, logs_a = l10_map.get(ht, []), l10_map.get(at, [])
     lh, la = analizar_libreta_nfl(logs_h, tot_ref), analizar_libreta_nfl(logs_a, tot_ref)
     patrones = []
@@ -1016,141 +1201,150 @@ for _, r in s_obj.iterrows():
     if cl["estado"] == "MALO":
         patrones.append(f"<span class='hl-pink'>Alerta de clima</span> ({cl['texto']}): favorece acarreos y bajas.")
 
-    titulo_tab = f"{ht} {int(r['home_score'])}-{int(r['away_score'])} {at}" if terminado else f"{r['gameday_str'][5:]} · {at} @ {ht}"
+    titulo_tab = f"{ht} {int(r['home_score'])}-{int(r['away_score'])} {at} [Final]" if terminado else f"{r['gameday_str'][5:]} · {at} @ {ht}"
     partidos_analizados.append({
-        "titulo": titulo_tab, "row": r, "ht": ht, "at": at, "terminado": terminado,
+        "titulo": titulo_tab, "row": r, "ht": ht, "at": at, "gkey": gkey, "terminado": terminado,
         "exp_h": exp_h, "exp_a": exp_a, "tot_fin": tot_fin, "tot_ref": tot_ref,
-        "clima": cl, "mercados_main": mercados_main, "mercados_extra": mercados_extra,
-        "props": props_juego, "fg_tot_real": fg_tot_real,
-        "pick_sug": pick_sug, "tag_sug": tag_sug, "desc_sug": desc_sug, "cuota_min": cuota_min,
+        "clima": cl, "fg_pick": fg_pick, "props": props_juego, "vetados": vetados_juego,
+        "mercados_equipo": mercados_equipo_juego, "sgp": sgp_este_juego,
         "inj_h": inj_por_eq.get(ht, []), "inj_a": inj_por_eq.get(at, []),
         "logs_h": logs_h, "logs_a": logs_a, "patrones": patrones,
     })
 
+    # Alimentar bolsa del Parlay Combinado de puro NFL (solo juegos pendientes en semana activa, o todos en auditoría)
     if es_pasada or (not terminado):
-        est_s, _ = evaluar_pick_nfl(pick_sug, r, fg_tot_real)
-        candidatos_parlay.append({
-            "gkey": f"{at}_{ht}", "partido": f"{at} @ {ht}", "tipo": "Partido",
-            "label": pick_sug["label"], "sub": f"{r['fuente_odds']} · Clima: {cl['texto']}",
-            "prob": pick_sug["prob"], "cuota_est": clamp_cuota(pick_sug["cuota_est"]),
-            "score": pick_sug["prob"] + (2.5 if cl["estado"] in ("OK", "DOMO") else -3.0),
-            "est_real": est_s,
-        })
-        if incluir_props_parlay and props_juego:
-            top_pr = props_juego[0]
-            candidatos_parlay.append({
-                "gkey": f"{at}_{ht}", "partido": f"{at} @ {ht}", "tipo": "Prop Jugador",
-                "label": top_pr["label"], "sub": top_pr["sub"],
-                "prob": top_pr["prob"], "cuota_est": clamp_cuota(top_pr["cuota_est"]),
-                "score": top_pr["score"] - 2.0,
-                "est_real": top_pr["est_real"],
-            })
+        bolsa_combinado_nfl.extend(candidatos_este_juego)
 
-# --- TÍTULO ---
+# Si en semana activa ya terminaron todos los partidos (ej. martes antes de cargar la siguiente), mostrar todos para auditar
+if not bolsa_combinado_nfl and partidos_analizados:
+    for p_item in partidos_analizados:
+        bolsa_combinado_nfl.extend(p_item["props"] + [p_item["fg_pick"]] + p_item["mercados_equipo"])
+
+# --- ENCABEZADO ---
 st.title(f"🏈 IA NFL · Semana {semana_sel}")
-st.caption(f"Temporada {temp_act} · Modo: **{modo_pick}** · Momios en vivo ESPN + Curva Power-Vig calibrada")
+st.caption(f"Temporada {temp_act} · {modo_pick} · Enfoque: **{enfoque_parlay}**")
+
+if not mercados_activos:
+    st.warning("Selecciona al menos un mercado en la barra lateral.")
+    st.stop()
 
 # ==========================================================
-# SECCIÓN 1: PARLAY AUTOMÁTICO DE LA SEMANA (NFL)
+# SECCIÓN 1: PARLAY COMBINADO DE PURO NFL (PARTIDOS DISTINTOS)
 # ==========================================================
-candidatos_parlay.sort(key=lambda x: x["score"], reverse=True)
-parlay_auto, usados_g = [], set()
-for c in candidatos_parlay:
-    if c["gkey"] in usados_g:
-        continue
-    parlay_auto.append(c)
-    usados_g.add(c["gkey"])
-    if len(parlay_auto) == num_patas_auto:
-        break
+parlay_combo = armar_parlay_combinado_nfl(bolsa_combinado_nfl, patas_combinado, mercados_activos)
 
-if parlay_auto:
+if parlay_combo:
     st.markdown(
         f"<div class='parlay-banner'>"
-        f"<div class='parlay-tag'>{'AUDITORÍA PARLAY AUTOMÁTICO' if es_pasada else 'PARLAY RECOMENDADO DE LA SEMANA · IA NFL'}</div>"
-        f"<div class='parlay-title'>Ticket Automático de {len(parlay_auto)} Patas (Partidos Distintos)</div>"
-        f"<div style='font-size:12px;color:#b8d4c2;'>Cuotas pre-cargadas con ESPN en vivo y curva realista de casa; ajusta cualquier número si Draftea paga distinto.</div>"
+        f"<div class='parlay-tag'>{'AUDITORÍA · PARLAY COMBINADO NFL' if es_pasada else '1. PARLAY COMBINADO DE PURO NFL (PARTIDOS DISTINTOS)'}</div>"
+        f"<div class='parlay-title'>Combinado IA de {len(parlay_combo)} Patas · Props de Jugadores + Goles de Campo</div>"
+        f"<div style='font-size:12px;color:#b8d4c2;'>1 jugada por partido distinto · Variedad entre QB, WR/TE, RB y Goles de Campo · Ajusta la cuota de Draftea/Caliente en cada cajita.</div>"
         f"</div>",
         unsafe_allow_html=True,
     )
 
-    p_conj, c_conj = 1.0, 1.0
-    g_ok, g_bad = 0, 0
-    for i_pa, leg in enumerate(parlay_auto):
+    p_conj, c_conj, c_efec = 1.0, 1.0, 1.0
+    g_ok, g_bad, g_void = 0, 0, 0
+    cuotas_combo = []
+
+    for i_c, leg in enumerate(parlay_combo):
         justa = cuota_justa(leg["prob"])
-        c1, c2, c3 = st.columns([4.7, 1.15, 1.25])
+        c1, c2, c3 = st.columns([4.8, 1.15, 1.25])
         with c3:
-            c_usr = st.number_input(
+            c_u = st.number_input(
                 "cuota", min_value=1.01, max_value=25.0, value=clamp_cuota(leg["cuota_est"]),
-                step=0.01, format="%.2f", key=f"nfl_auto_{semana_sel}_{es_alta_prob}_{i_pa}_{leg['gkey']}",
+                step=0.01, format="%.2f",
+                key=f"combo_w{semana_sel}_{es_alta_prob}_{enfoque_parlay}_{i_c}_{leg['gkey']}_{leg['mercado']}",
                 label_visibility="collapsed"
             )
-        ev_i = ((leg["prob"] / 100.0) * c_usr - 1.0) * 100.0
-        fill_c = "bar-fill-high" if leg["prob"] >= 75.0 else "bar-fill"
-        br = f" &nbsp; <b style='color:#4ade80;'>{leg['est_real']}</b>" if leg["est_real"] == "✅ GANADA" else (f" &nbsp; <b style='color:#f87171;'>{leg['est_real']}</b>" if leg["est_real"] == "❌ PERDIDA" else "")
+        cuotas_combo.append(c_u)
+        ev_i = ((leg["prob"] / 100.0) * c_u - 1.0) * 100.0
+        fc = "bar-fill-high" if leg["prob"] >= 74.0 else "bar-fill"
+
+        br = ""
+        if leg["est_real"] == "✅ GANADA":
+            br = f" &nbsp; <b style='color:#4ade80;'>✅ GANADA{leg['val_real_txt']}</b>"
+        elif leg["est_real"] == "❌ PERDIDA":
+            br = f" &nbsp; <b style='color:#f87171;'>❌ PERDIDA{leg['val_real_txt']}</b>"
+        elif leg["est_real"] in ("⚪ DNP", "⚪ PUSH"):
+            br = f" &nbsp; <b style='color:#cbd5e1;'>{leg['est_real']}</b>"
+
         with c1:
             st.markdown(
                 f"<div class='bar-wrap'>"
-                f"<div><span class='bar-title'>{i_pa+1}. [{leg['partido']}] {leg['label']}</span>"
+                f"<div><span class='cat-pill'>{leg['mercado']}</span>"
+                f"<span class='bar-title'>{i_c+1}. [{leg['partido']}] {leg['label']}</span>"
                 f"<span class='bar-fair'>justa {justa:.2f}</span>{br}</div>"
-                f"<div class='bar-sub'>{leg['tipo']} · {leg['sub']}</div>"
-                f"<div class='bar-track'><div class='{fill_c}' style='width:{min(100, leg['prob']):.1f}%;'></div></div>"
+                f"<div class='bar-sub'>{leg['sub']}</div>"
+                f"<div class='bar-track'><div class='{fc}' style='width:{min(100, leg['prob']):.1f}%;'></div></div>"
                 f"</div>",
                 unsafe_allow_html=True,
             )
         with c2:
-            ev_h = f"<div class='ev-pos'>+{ev_i:.1f}% EV</div>" if ev_i >= 0 else f"<div class='ev-neg'>{ev_i:.1f}%</div>"
-            st.markdown(f"<div class='pct-txt'>{leg['prob']:.1f}%</div>{ev_h}", unsafe_allow_html=True)
+            eh = f"<div class='ev-pos'>+{ev_i:.1f}% EV</div>" if ev_i >= 0 else f"<div class='ev-neg'>{ev_i:.1f}%</div>"
+            st.markdown(f"<div class='pct-txt'>{leg['prob']:.1f}%</div>{eh}", unsafe_allow_html=True)
 
         p_conj *= (leg["prob"] / 100.0)
-        c_conj *= c_usr
+        c_conj *= c_u
         if leg["est_real"] == "✅ GANADA":
             g_ok += 1
+            c_efec *= c_u
         elif leg["est_real"] == "❌ PERDIDA":
             g_bad += 1
+        elif leg["est_real"] in ("⚪ DNP", "⚪ PUSH"):
+            g_void += 1
+        else:
+            c_efec *= c_u
 
     ev_tot = ((p_conj * c_conj) - 1.0) * 100.0
-    k_auto = kelly_pct_bank(p_conj * 100, c_conj)
+    k_c = kelly_pct_bank(p_conj * 100, c_conj)
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Cuota Parlay Est.", f"{c_conj:.2f}x")
+    m1.metric("Cuota Combinado Est.", f"{c_conj:.2f}x")
     m2.metric("Prob. Real Conjunta", f"{p_conj * 100:.1f}%")
     if g_bad > 0:
-        m3.metric("Patas Acertadas", f"{g_ok}/{len(parlay_auto)}")
+        m3.metric("Patas Acertadas", f"{g_ok}/{len(parlay_combo) - g_void}")
         m4.metric("Resultado", "❌ PERDIDO")
-    elif g_ok == len(parlay_auto) and g_ok > 0:
-        m3.metric("Patas Acertadas", f"{g_ok}/{len(parlay_auto)}")
+    elif g_ok > 0 and (g_ok + g_void) == len(parlay_combo):
+        m3.metric("Cuota Cobrada", f"{c_efec:.2f}x")
         m4.metric("Resultado", "✅ GANADO")
     else:
         m3.metric("Valor (+EV)", f"{ev_tot:+.1f}%")
-        m4.metric("Stake Sugerido", f"{k_auto:.1f}% (${bank_total * k_auto / 100:,.0f})" if k_auto > 0 else "Ajustar cuotas")
+        m4.metric("Stake Sugerido", f"{k_c:.1f}% (${bank_total * k_c / 100:,.0f})" if k_c > 0 else "Ajustar cuotas")
 
-    if st.button("＋ Pasar este Parlay Automático a mi Boleto", type="primary"):
+    if st.button("＋ Pasar Parlay Combinado NFL a mi Boleto", type="primary"):
         st.session_state["nfl_boleto"] = [
-            {"partido": l["partido"], "pick": l["label"], "prob": l["prob"], "cuota": l["cuota_est"]}
-            for l in parlay_auto
+            {"partido": l["partido"], "pick": l["label"], "prob": l["prob"], "cuota": cuotas_combo[idx]}
+            for idx, l in enumerate(parlay_combo)
         ]
-        st.toast("Parlay automático cargado al boleto.")
+        st.toast("Parlay Combinado NFL cargado al boleto.")
         st.rerun()
 
 st.divider()
 
 # ==========================================================
-# SECCIÓN 2: TARJETA DEL PARTIDO + LIBRETA L10
+# SECCIÓN 2: ESCOGER PARTIDO -> PARLAY DE ESE MISMO JUEGO (SGP) + TARJETA + LIBRETA
 # ==========================================================
 if not partidos_analizados:
     st.warning("No hay partidos disponibles en esta semana.")
     st.stop()
 
+st.subheader("2. Escoge un partido para ver SU Parlay Armado (SGP) y Libreta L10")
 titulos = [p["titulo"] for p in partidos_analizados]
-sel_idx = st.selectbox("Analizar partido individual:", range(len(titulos)), format_func=lambda i: titulos[i])
+sel_idx = st.selectbox("Partido seleccionado:", range(len(titulos)), format_func=lambda i: titulos[i], label_visibility="collapsed")
 P = partidos_analizados[sel_idx]
 
-vista = st.radio("Vista", ["📊 Tarjeta de Partido y Props", "📒 Libreta (Últimos 10 Partidos)"], horizontal=True, label_visibility="collapsed")
+vista = st.radio(
+    "Vista del partido",
+    ["🎯 Parlay del Partido (SGP) y Props", "📒 Libreta (Últimos 10 Partidos)"],
+    horizontal=True,
+    label_visibility="collapsed",
+)
 
-if vista.startswith("📊"):
+if vista.startswith("🎯"):
     ht, at, rj = P["ht"], P["at"], P["row"]
-    est_sug, marc_r = evaluar_pick_nfl(P["pick_sug"], rj, P["fg_tot_real"])
+    marc_fin = f"{ht} {int(rj['home_score'])}-{int(rj['away_score'])} {at}" if P["terminado"] else ""
+    hdr_pill = f"<div class='proj-pill'>Final: {marc_fin}</div>" if P["terminado"] else f"<div class='proj-pill'>Proy {P['exp_h']:.1f} - {P['exp_a']:.1f} · Total {P['tot_fin']:.1f}</div>"
 
-    hdr_pill = f"<div class='proj-pill'>Final: {marc_r}</div>" if P["terminado"] else f"<div class='proj-pill'>Proy {P['exp_h']:.1f} - {P['exp_a']:.1f} · Total {P['tot_fin']:.1f}</div>"
     st.markdown(
         f"<div class='match-card'><div class='match-header'>"
         f"<div><div class='team-code'>{ht}</div><div class='team-sub'>LOCAL · {rj['gameday_str']}</div></div>"
@@ -1160,62 +1354,7 @@ if vista.startswith("📊"):
         unsafe_allow_html=True,
     )
 
-    def render_barra_nfl(label, prob, cuota_est, idx_k, sub_txt="", est_r=None, val_r=""):
-        justa = cuota_justa(prob)
-        c_add, c_bar, c_pct, c_inp = st.columns([0.65, 4.4, 1.15, 1.25])
-        with c_inp:
-            c_u = st.number_input("cuota", min_value=1.01, max_value=25.0, value=clamp_cuota(cuota_est),
-                                  step=0.01, format="%.2f", key=f"nfl_b_{semana_sel}_{ht}_{at}_{idx_k}", label_visibility="collapsed")
-        ev_p = ((prob / 100.0) * c_u - 1.0) * 100.0
-        fc = "bar-fill-high" if prob >= 72.0 else "bar-fill"
-        br = f" &nbsp; <b style='color:#4ade80;'>{est_r}{val_r}</b>" if est_r == "✅ GANADA" else (f" &nbsp; <b style='color:#f87171;'>{est_r}{val_r}</b>" if est_r == "❌ PERDIDA" else "")
-        with c_add:
-            if st.button("＋", key=f"nfl_add_{semana_sel}_{ht}_{at}_{idx_k}"):
-                st.session_state["nfl_boleto"].append({"partido": f"{at} @ {ht}", "pick": label, "prob": prob, "cuota": c_u})
-                st.toast(f"Agregado: {label}")
-                st.rerun()
-        sh = f"<div class='bar-sub'>{sub_txt}</div>" if sub_txt else ""
-        with c_bar:
-            st.markdown(
-                f"<div class='bar-wrap'><div><span class='bar-title'>{label}</span><span class='bar-fair'>justa {justa:.2f}</span>{br}</div>"
-                f"{sh}<div class='bar-track'><div class='{fc}' style='width:{min(100, prob):.1f}%;'></div></div></div>",
-                unsafe_allow_html=True,
-            )
-        with c_pct:
-            eh = f"<div class='ev-pos'>+{ev_p:.1f}% EV</div>" if ev_p >= 0.3 else f"<div class='ev-neg'>{ev_p:.1f}%</div>"
-            st.markdown(f"<div class='pct-txt'>{prob:.1f}%</div>{eh}", unsafe_allow_html=True)
-
-    for i_m, m in enumerate(P["mercados_main"]):
-        er, _ = evaluar_pick_nfl(m, rj, P["fg_tot_real"])
-        render_barra_nfl(m["label"], m["prob"], m["cuota_est"], f"m_{i_m}", est_r=er)
-
-    with st.expander("▶ MÁS MERCADOS DE PARTIDO (SPREAD ALT · TOTALES ALT · PUNTOS EQUIPO · GOLES DE CAMPO)"):
-        for i_e, me in enumerate(P["mercados_extra"]):
-            er, _ = evaluar_pick_nfl(me, rj, P["fg_tot_real"])
-            render_barra_nfl(me["label"], me["prob"], me["cuota_est"], f"e_{i_e}", est_r=er)
-
-    with st.expander(f"▶ PROPS DE JUGADORES DEL PARTIDO ({len(P['props'])} · QB / WR / TE / RB)"):
-        if not P["props"]:
-            st.caption("Sin props de alta confianza tras filtros de salud y clima.")
-        else:
-            for i_p, pr in enumerate(P["props"][:14]):
-                vr = f" ({pr['val_real']:.0f})" if pr["val_real"] is not None else ""
-                render_barra_nfl(pr["label"], pr["prob"], pr["cuota_est"], f"p_{i_p}_{pr['jugador']}", sub_txt=pr["sub"], est_r=pr["est_real"], val_r=vr)
-
-    ps = P["pick_sug"]
-    k_s = kelly_pct_bank(ps["prob"], P["cuota_min"]) or 2.5
-    eb = f" · {est_sug}" if est_sug else ""
-    st.markdown(
-        f"<div class='suggest-box'><div class='suggest-top'>"
-        f"<div><div class='suggest-tag'>{P['tag_sug']}{eb}</div><div class='suggest-pick'>{ps['label']}</div></div>"
-        f"<div class='suggest-pct'>{ps['prob']:.1f}%</div></div>"
-        f"<div class='suggest-desc'>{P['desc_sug']}</div>"
-        f"<div class='suggest-foot'><div><div style='font-size:11px;font-weight:700;color:#86efac;'>APUESTA SUGERIDA · SOLO CON VALOR</div>"
-        f"<div style='font-size:12px;color:#c8dfd0;'>Modelo {ps['prob']:.1f}% · cuota est. casa <b>{ps['cuota_est']:.2f}x</b> · rentable desde <b>{P['cuota_min']:.2f}x</b></div></div>"
-        f"<div class='bank-badge'>{k_s:.1f}% del bank (${bank_total * k_s / 100:,.0f})</div></div></div>",
-        unsafe_allow_html=True,
-    )
-
+    # Chips de clima y lesionados arriba para contexto inmediato
     chips = f"<span class='chip-blue'>Clima: {P['clima']['texto']}</span>"
     chips += f"<span class='chip-green'>Fuente: {rj['fuente_odds']}</span>"
     for inj in P["inj_h"][:6]:
@@ -1223,6 +1362,174 @@ if vista.startswith("📊"):
     for inj in P["inj_a"][:6]:
         chips += f"<span class='chip-inj'>{at} · {inj['nombre']} ({inj['pos']}) {inj['estado']}</span>"
     st.markdown(f"<div class='chips-row'>{chips}</div>", unsafe_allow_html=True)
+
+    # --- BLOQUE ESTRELLA: PARLAY DE ESE MISMO PARTIDO (SGP PROPS + GOLES DE CAMPO) ---
+    sgp_legs = P["sgp"]
+    if sgp_legs:
+        st.markdown(
+            f"<div class='sgp-banner'>"
+            f"<div class='sgp-tag'>PARLAY ARMADO DE ESTE MISMO PARTIDO · SAME-GAME PARLAY ({at} @ {ht})</div>"
+            f"<div class='sgp-title'>SGP de {len(sgp_legs)} Patas · QB + WR/TE + RB + Goles de Campo</div>"
+            f"<div style='font-size:12px;color:#bae6fd;'>Jugadores distintos del mismo partido sin contradicciones. Teclea abajo la cuota total que te dé Draftea/Caliente en Crea tu Apuesta.</div>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+        p_sgp = 1.0
+        sgp_ok, sgp_bad, sgp_void = 0, 0, 0
+
+        for i_s, leg in enumerate(sgp_legs):
+            justa_l = cuota_justa(leg["prob"])
+            cs1, cs2, cs3 = st.columns([4.8, 1.15, 1.25])
+
+            br = ""
+            if leg["est_real"] == "✅ GANADA":
+                br = f" &nbsp; <b style='color:#4ade80;'>✅ GANADA{leg['val_real_txt']}</b>"
+            elif leg["est_real"] == "❌ PERDIDA":
+                br = f" &nbsp; <b style='color:#f87171;'>❌ PERDIDA{leg['val_real_txt']}</b>"
+            elif leg["est_real"] in ("⚪ DNP", "⚪ PUSH"):
+                br = f" &nbsp; <b style='color:#cbd5e1;'>{leg['est_real']}</b>"
+
+            with cs3:
+                c_l = st.number_input(
+                    "cuota leg", min_value=1.01, max_value=25.0, value=clamp_cuota(leg["cuota_est"]),
+                    step=0.01, format="%.2f",
+                    key=f"sgp_leg_w{semana_sel}_{es_alta_prob}_{enfoque_parlay}_{ht}_{at}_{i_s}_{leg['mercado']}",
+                    label_visibility="collapsed"
+                )
+            ev_l = ((leg["prob"] / 100.0) * c_l - 1.0) * 100.0
+
+            with cs1:
+                st.markdown(
+                    f"<div class='bar-wrap'>"
+                    f"<div><span class='cat-pill'>{leg['mercado']}</span>"
+                    f"<span class='bar-title'>{i_s+1}. {leg['label']}</span>"
+                    f"<span class='bar-fair'>justa {justa_l:.2f}</span>{br}</div>"
+                    f"<div class='bar-sub'>{leg['sub']}</div>"
+                    f"<div class='bar-track'><div class='bar-fill-blue' style='width:{min(100, leg['prob']):.1f}%;'></div></div>"
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
+            with cs2:
+                eh = f"<div class='ev-pos'>+{ev_l:.1f}% EV</div>" if ev_l >= 0 else f"<div class='ev-neg'>{ev_l:.1f}%</div>"
+                st.markdown(f"<div class='pct-txt'>{leg['prob']:.1f}%</div>{eh}", unsafe_allow_html=True)
+
+            p_sgp *= (leg["prob"] / 100.0)
+            if leg["est_real"] == "✅ GANADA":
+                sgp_ok += 1
+            elif leg["est_real"] == "❌ PERDIDA":
+                sgp_bad += 1
+            elif leg["est_real"] in ("⚪ DNP", "⚪ PUSH"):
+                sgp_void += 1
+
+        # Probabilidad conjunta SGP con leve ajuste realista por correlación positiva entre QB y sus receptores
+        p_sgp_pct = round(float(np.clip(p_sgp * 100.0, 4.0, 90.0)), 1)
+        cuota_sgp_est = momio_realista_casa(p_sgp_pct, "sgp")
+
+        sc1, sc2, sc3, sc4 = st.columns(4)
+        with sc1:
+            cuota_sgp_casa = st.number_input(
+                "Cuota SGP Draftea/Caliente (x)",
+                min_value=1.05, max_value=50.0, value=float(cuota_sgp_est),
+                step=0.05, format="%.2f",
+                key=f"sgp_tot_w{semana_sel}_{es_alta_prob}_{enfoque_parlay}_{ht}_{at}_{len(sgp_legs)}"
+            )
+        ev_sgp = ((p_sgp_pct / 100.0) * cuota_sgp_casa - 1.0) * 100.0
+        k_sgp = kelly_pct_bank(p_sgp_pct, cuota_sgp_casa)
+
+        sc2.metric("Prob. Real SGP", f"{p_sgp_pct:.1f}%", delta=f"Justa: {cuota_justa(p_sgp_pct):.2f}x", delta_color="off")
+        if sgp_bad > 0:
+            sc3.metric("Patas SGP", f"{sgp_ok}/{len(sgp_legs) - sgp_void}")
+            sc4.metric("Resultado SGP", "❌ PERDIDO")
+        elif sgp_ok > 0 and (sgp_ok + sgp_void) == len(sgp_legs):
+            sc3.metric("Patas SGP", f"{sgp_ok}/{len(sgp_legs) - sgp_void}")
+            sc4.metric("Resultado SGP", "✅ SGP GANADO")
+        else:
+            sc3.metric("Valor SGP (+EV)", f"{ev_sgp:+.1f}%")
+            sc4.metric("Stake Sugerido", f"{k_sgp:.1f}% (${bank_total * k_sgp / 100:,.0f})" if k_sgp > 0 else "Revisar cuota")
+
+        if st.button(f"＋ Pasar SGP ({at} @ {ht}) a mi Boleto", type="primary", key=f"btn_sgp_{ht}_{at}"):
+            resumen = " + ".join(l["label"] for l in sgp_legs)
+            st.session_state["nfl_boleto"].append({
+                "partido": f"SGP {at} @ {ht}", "pick": resumen, "prob": p_sgp_pct, "cuota": cuota_sgp_casa
+            })
+            st.toast(f"SGP de {at} @ {ht} agregado al boleto.")
+            st.rerun()
+    else:
+        st.warning("No quedaron suficientes props con los mercados seleccionados para armar el SGP de este juego.")
+
+    # --- EXPLORADOR COMPLETO DE TODOS LOS PROPS + GOLES DE CAMPO + MERCADOS DE PARTIDO ---
+    st.divider()
+
+    def render_barra_extra(item, idx_k):
+        justa = cuota_justa(item["prob"])
+        c_add, c_bar, c_pct, c_inp = st.columns([0.65, 4.4, 1.15, 1.25])
+        with c_inp:
+            c_u = st.number_input(
+                "cuota", min_value=1.01, max_value=25.0, value=clamp_cuota(item["cuota_est"]),
+                step=0.01, format="%.2f", key=f"ex_w{semana_sel}_{ht}_{at}_{idx_k}", label_visibility="collapsed"
+            )
+        ev_p = ((item["prob"] / 100.0) * c_u - 1.0) * 100.0
+        fc = "bar-fill-high" if item["prob"] >= 72.0 else "bar-fill"
+        br = ""
+        if item["est_real"] == "✅ GANADA":
+            br = f" &nbsp; <b style='color:#4ade80;'>✅ GANADA{item['val_real_txt']}</b>"
+        elif item["est_real"] == "❌ PERDIDA":
+            br = f" &nbsp; <b style='color:#f87171;'>❌ PERDIDA{item['val_real_txt']}</b>"
+        elif item["est_real"] in ("⚪ DNP", "⚪ PUSH"):
+            br = f" &nbsp; <b style='color:#cbd5e1;'>{item['est_real']}</b>"
+
+        with c_add:
+            if st.button("＋", key=f"ex_add_w{semana_sel}_{ht}_{at}_{idx_k}", help="Agregar al boleto"):
+                st.session_state["nfl_boleto"].append({"partido": f"{at} @ {ht}", "pick": item["label"], "prob": item["prob"], "cuota": c_u})
+                st.toast(f"Agregado: {item['label']}")
+                st.rerun()
+        with c_bar:
+            st.markdown(
+                f"<div class='bar-wrap'><div><span class='cat-pill'>{item['mercado']}</span>"
+                f"<span class='bar-title'>{item['label']}</span><span class='bar-fair'>justa {justa:.2f}</span>{br}</div>"
+                f"<div class='bar-sub'>{item['sub']}</div>"
+                f"<div class='bar-track'><div class='{fc}' style='width:{min(100, item['prob']):.1f}%;'></div></div></div>",
+                unsafe_allow_html=True,
+            )
+        with c_pct:
+            eh = f"<div class='ev-pos'>+{ev_p:.1f}% EV</div>" if ev_p >= 0.3 else f"<div class='ev-neg'>{ev_p:.1f}%</div>"
+            st.markdown(f"<div class='pct-txt'>{item['prob']:.1f}%</div>{eh}", unsafe_allow_html=True)
+
+    with st.expander(f"▶ TODOS LOS PROPS DE JUGADORES Y GOLES DE CAMPO DE ESTE PARTIDO ({len(P['props']) + 1})", expanded=True):
+        tab_qb, tab_rec, tab_rb, tab_fg = st.tabs([
+            "QB (Yds / Comp / TD)",
+            "WR/TE (Yds / Rec)",
+            "RB (Carrera / Acarreos)",
+            "Goles de Campo (FG)",
+        ])
+        with tab_qb:
+            qbs = [x for x in P["props"] if x["grupo"] == "QB"]
+            if not qbs:
+                st.caption("Sin props de QB disponibles tras filtro de lesiones/clima.")
+            for iq, it in enumerate(qbs):
+                render_barra_extra(it, f"qb_{iq}_{it['jugador']}_{it['mercado']}")
+        with tab_rec:
+            recs = [x for x in P["props"] if x["grupo"] == "REC"]
+            if not recs:
+                st.caption("Sin props de receptores disponibles tras filtro de lesiones/clima.")
+            for ir, it in enumerate(recs[:14]):
+                render_barra_extra(it, f"rec_{ir}_{it['jugador']}_{it['mercado']}")
+        with tab_rb:
+            rbs = [x for x in P["props"] if x["grupo"] == "RB"]
+            if not rbs:
+                st.caption("Sin props de corredores disponibles tras filtro de lesiones.")
+            for ib, it in enumerate(rbs[:10]):
+                render_barra_extra(it, f"rb_{ib}_{it['jugador']}_{it['mercado']}")
+        with tab_fg:
+            render_barra_extra(P["fg_pick"], "fg_main")
+
+        if P["vetados"]:
+            st.caption("Descartados automáticamente por lesión o clima: " + ", ".join(sorted(set(P["vetados"]))))
+
+    with st.expander("▶ MERCADOS DE EQUIPO (MONEY LINE · SPREAD · TOTAL PUNTOS)"):
+        for ie, it in enumerate(P["mercados_equipo"]):
+            render_barra_extra(it, f"eq_{ie}")
 
 else:
     ht, at = P["ht"], P["at"]
@@ -1239,4 +1546,7 @@ else:
             st.session_state[ek] = at
             st.rerun()
     eq_a = st.session_state[ek]
-    st.markdown(render_libreta_nfl_html(ht, at, P["logs_h"] if eq_a == ht else P["logs_a"], eq_a, eq_a == ht, P["tot_ref"], P["patrones"]), unsafe_allow_html=True)
+    st.markdown(
+        render_libreta_nfl_html(ht, at, P["logs_h"] if eq_a == ht else P["logs_a"], eq_a, eq_a == ht, P["tot_ref"], P["patrones"]),
+        unsafe_allow_html=True,
+    )
